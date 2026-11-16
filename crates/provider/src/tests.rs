@@ -40,7 +40,7 @@ fn vendor_envelope_and_no_secret_error_bodies() {
     let config = fixture(ProviderKind::Kuaidaili);
     let result=parse(&config,br#"{"code":0,"data":{"count":2,"order_left_count":7,"proxy_list":["192.0.2.1:8080","[2001:db8::1]:1080"]}}"#,1000).unwrap();
     assert_eq!(result.nodes.len(), 2);
-    assert_eq!(result.nodes[0].expires_at, 1120);
+    assert_eq!(result.nodes[0].upstream.expires_at_unix, None);
     assert_eq!(result.quota, Some(7));
     for (code, expected) in [
         (1, "quota_exhausted"),
@@ -65,6 +65,67 @@ fn vendor_envelope_and_no_secret_error_bodies() {
         )
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn only_an_unsupported_order_with_configured_fallback_gets_a_fixed_lifetime() {
+    use axum::{Json, Router, routing::get};
+    for (reply, strict, ttl, expected) in [
+        (serde_json::json!({"code": -5}), false, Some(180), Ok(1180)),
+        (
+            serde_json::json!({"code": -5}),
+            true,
+            Some(180),
+            Err("lease_time_lookup_rejected"),
+        ),
+        (
+            serde_json::json!({"code": -5}),
+            false,
+            None,
+            Err("lease_time_lookup_rejected"),
+        ),
+        (
+            serde_json::json!({"code": -1}),
+            false,
+            Some(180),
+            Err("lease_time_lookup_rejected"),
+        ),
+        (
+            serde_json::json!({"code": 0, "data": {}}),
+            false,
+            Some(180),
+            Err("missing_lease_time"),
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = fixture(ProviderKind::Kuaidaili);
+        config.endpoint = format!("http://{}/api/getdps", listener.local_addr().unwrap());
+        config.auth = ProviderAuth::Token {
+            secret_id: "mock-order".into(),
+            token: "mock-token".into(),
+        };
+        config.query_valid_time = strict;
+        config.ttl_secs = ttl;
+        let router = Router::new()
+            .route(
+                "/api/getdps",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "code": 0, "data": {"count": 1, "proxy_list": ["192.0.2.1:8080"]}
+                    }))
+                }),
+            )
+            .route("/api/getdpsvalidtime", get(|| async { Json(reply) }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let actual = ProviderClient::new(&config)
+            .unwrap()
+            .fetch(&config, 1000)
+            .await
+            .map(|result| result.nodes[0].expires_at)
+            .map_err(|error| error.code);
+        server.abort();
+        assert_eq!(actual, expected);
+    }
 }
 #[test]
 fn generic_json_units_conservative_deadline_and_rejection() {

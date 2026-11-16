@@ -23,11 +23,12 @@ use tokio::{
 };
 
 const SOURCE: &str = "kuaidaili-mock";
+const VENDOR_TTL: i64 = 600;
 
 struct Vendor {
     endpoints: Vec<SocketAddr>,
     extractions: Mutex<Vec<SocketAddr>>,
-    lookups: Mutex<Vec<String>>,
+    lookups: Mutex<Vec<i64>>,
 }
 
 async fn emulate(
@@ -71,8 +72,12 @@ async fn emulate(
                     .to_string(),
                 *proxy
             );
-            vendor.lookups.lock().unwrap().push(proxy.clone());
-            Json(serde_json::json!({"code": 0, "data": { (proxy): 120 }}))
+            vendor
+                .lookups
+                .lock()
+                .unwrap()
+                .push(query["timestamp"].parse().unwrap());
+            Json(serde_json::json!({"code": 0, "data": { (proxy): VENDOR_TTL }}))
         }
         _ => unreachable!(),
     }
@@ -145,7 +150,10 @@ impl Fixture {
             leases[0].expiry_basis,
             "vendor_remaining_seconds_from_lookup_start"
         );
-        assert_eq!(result.vendor.lookups.lock().unwrap().len(), 1);
+        let lookups = result.vendor.lookups.lock().unwrap();
+        assert_eq!(lookups.len(), 1);
+        assert_eq!(leases[0].expires_at, lookups[0] + VENDOR_TTL);
+        drop(lookups);
         result
     }
 
@@ -193,6 +201,30 @@ async fn until(mut condition: impl AsyncFnMut() -> bool) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn vendor_lifetime_overrides_legacy_fixed_ttl_even_when_lookup_was_disabled() {
+    let proxy = support::http_proxy(None, None, 200).await;
+    for query_valid_time in [false, true] {
+        let fixture = Fixture::boot(vec![proxy.address], |config| {
+            let provider = &mut config.providers[0];
+            provider.query_valid_time = query_valid_time;
+            provider.ttl_secs = Some(180);
+        })
+        .await;
+        let lease = fixture.leases().await.remove(0);
+        let node = fixture
+            .app
+            .node(lease.upstream_id)
+            .await
+            .unwrap()
+            .nodes
+            .remove(0);
+        assert!(node.eligible);
+        assert_eq!(node.expires_at_unix, Some(lease.expires_at as u64));
+        fixture.app.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
