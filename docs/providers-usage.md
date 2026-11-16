@@ -23,7 +23,7 @@ hps provider show yun-free
 
 [快代理示例](../configs/providers/kuaidaili.example.toml) 使用 [getdps 官方契约](https://www.kuaidaili.com/doc/api/getdps/)；签名按 [官方 HMAC-SHA1/token 规则](https://www.kuaidaili.com/doc/api/auth/) 实现。HMAC 先对原参数值排序并签名，再按 RFC 3986 编码一次。订单 API 认证与代理节点的用户名密码认证是两组配置；不把供应商密码交给浏览器。
 
-`query_valid_time=true` 在提取后调用 [剩余时长接口](https://www.kuaidaili.com/doc/api/getdpsvalidtime/)，失败时不会将未知期限节点放入池。部分订单不支持此接口，需要显式配置订单保证的保守 ttl_secs，并将 query_valid_time 设为 false。TTL 从请求开始计算，读取响应和重启不会续期；相同 IP 的新提取也是独立租约。接口的 HTTP/HTTPS 目标能力通过 HTTP CONNECT 使用；快代理此适配器的出站协议选择 http 或 socks5，不把支持 HTTPS 目标当成 TLS 代理端口。
+每次提取快代理节点后，都会批量调用 [剩余时长接口](https://www.kuaidaili.com/doc/api/getdpsvalidtime/)。查询成功时，按每个 IP:端口的返回秒数计算到期时间，`ttl_secs` 不参与计算。仅当接口明确返回订单不支持查询（`-5`），并且配置了 `query_valid_time=false` 和订单保证的保守 `ttl_secs`，才使用固定时长。其他查询失败不会将未知期限的节点放入池。真实剩余时长从查询请求开始计算，回退时长从提取请求开始计算；读取响应和重启不会续期，相同 IP 的新提取也是独立租约。接口的 HTTP/HTTPS 目标能力通过 HTTP CONNECT 使用；快代理此适配器的出站协议选择 http 或 socks5。
 
 [云代理示例](../configs/providers/yun-free.example.toml) 读取用户指定的 [免费页面](http://www.ip3366.net/free/?stype=1)，支持实际页面的 GBK 字符编码。表格的 HTTP/HTTPS 标签解析为 HTTP/CONNECT 代理。页面没有供应商寿命保证，ttl_secs 仅作为本地缓存退休上限，抓取成功不表示健康可用。已验证公开页面的获取和解析。
 

@@ -84,6 +84,8 @@ pub struct ProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count_parameter: Option<String>,
     pub ttl_secs: Option<u64>,
+    /// For Kuaidaili, require a vendor lifetime even for orders that do not support lookup.
+    /// When false, an explicitly configured TTL can be used for those orders only.
     pub query_valid_time: bool,
     pub min_remaining_secs: u64,
     pub mode: LeaseMode,
@@ -140,8 +142,13 @@ impl std::fmt::Debug for ProviderConfig {
 }
 impl ProviderConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
+        let fixed_ttl = if self.kind == ProviderKind::Kuaidaili && self.query_valid_time {
+            None
+        } else {
+            self.ttl_secs
+        };
         self.refill
-            .validate(self.count, self.ttl_secs, self.min_remaining_secs)?;
+            .validate(self.count, fixed_ttl, self.min_remaining_secs)?;
         let invalid = || {
             ConfigError::Invalid("invalid provider configuration; check ID, endpoint, lease, limits and authentication fields".into())
         };
@@ -192,7 +199,6 @@ impl ProviderConfig {
             && ((url.scheme() != "https" && !local_mock)
                 || self.method != FetchMethod::Get
                 || matches!(self.auth, ProviderAuth::None)
-                || (!self.query_valid_time && self.ttl_secs.is_none())
                 || self
                     .params
                     .keys()

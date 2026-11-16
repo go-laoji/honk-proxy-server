@@ -16,12 +16,21 @@ use std::{
     time::Duration,
 };
 
+const MAX_TTL_SECS: u64 = 31_536_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaseCandidate {
     pub upstream: UpstreamConfig,
     pub expires_at: i64,
     pub expiry_basis: String,
     pub region: Option<String>,
+}
+impl LeaseCandidate {
+    fn set_expiry(&mut self, deadline: i64, basis: &str) {
+        self.expires_at = deadline;
+        self.upstream.expires_at_unix = Some(deadline.max(0) as u64);
+        self.expiry_basis = basis.into();
+    }
 }
 #[derive(Debug)]
 pub struct FetchResult {
@@ -259,7 +268,7 @@ impl ProviderClient {
         }
         let bytes = self.request(config, None, params, started_at).await?.0;
         let mut result = parse(config, &bytes, started_at)?;
-        if config.query_valid_time {
+        if config.kind == ProviderKind::Kuaidaili {
             let proxies = result
                 .nodes
                 .iter()
@@ -279,6 +288,20 @@ impl ProviderClient {
                 .0;
             let value: Value = serde_json::from_slice(&bytes)
                 .map_err(|_| FetchError::unknown("invalid_lease_time_response"))?;
+            // The documented -5 response is the only case in which the order cannot
+            // provide a lifetime and may use an explicitly configured estimate.
+            if value.get("code").and_then(Value::as_i64) == Some(-5)
+                && !config.query_valid_time
+                && let Some(ttl) = config
+                    .ttl_secs
+                    .filter(|ttl| (1..=MAX_TTL_SECS).contains(ttl))
+            {
+                let deadline = started_at.saturating_add(ttl as i64);
+                for node in &mut result.nodes {
+                    node.set_expiry(deadline, "ttl_seconds_from_request_start");
+                }
+                return Ok(result);
+            }
             kdl_success(&value).map_err(|_| FetchError::unknown("lease_time_lookup_rejected"))?;
             let data = value
                 .get("data")
@@ -288,12 +311,12 @@ impl ProviderClient {
                 let ttl = data
                     .get(&authority(&node.upstream.host, node.upstream.port))
                     .and_then(Value::as_u64)
-                    .filter(|ttl| *ttl > 0 && *ttl <= 31_536_000)
+                    .filter(|ttl| (1..=MAX_TTL_SECS).contains(ttl))
                     .ok_or_else(|| FetchError::unknown("missing_lease_time"))?;
-                let deadline = time_started.saturating_add(ttl as i64).min(node.expires_at);
-                node.expires_at = deadline;
-                node.upstream.expires_at_unix = Some(deadline.max(0) as u64);
-                node.expiry_basis = "vendor_remaining_seconds_from_lookup_start".into();
+                node.set_expiry(
+                    time_started.saturating_add(ttl as i64),
+                    "vendor_remaining_seconds_from_lookup_start",
+                );
             }
         }
         Ok(result)
@@ -375,6 +398,8 @@ fn kdl_success(value: &Value) -> Result<(), FetchError> {
         _ => Err(FetchError::unknown("invalid_vendor_envelope")),
     }
 }
+/// Parse the extraction response. Kuaidaili candidates are unpublishable until
+/// `ProviderClient::fetch` resolves their lifetime.
 pub fn parse(
     config: &ProviderConfig,
     bytes: &[u8],
@@ -514,24 +539,33 @@ pub fn parse(
     let mut nodes = vec![];
     let mut rejected = 0;
     let mut seen = HashSet::new();
+    let needs_lookup = config.kind == ProviderKind::Kuaidaili;
     for (host, port, ttl, expiry, region) in items {
         if !valid_host(&host) || !seen.insert((host.clone(), port)) {
             rejected += 1;
             continue;
         }
-        let ttl = ttl.or(config.ttl_secs);
+        let ttl = if needs_lookup {
+            None
+        } else {
+            ttl.or(config.ttl_secs)
+        };
         let deadline = match (ttl, expiry) {
-            (Some(ttl), expiry) if ttl > 0 && ttl <= 31_536_000 => started_at
-                .saturating_add(ttl as i64)
-                .min(expiry.unwrap_or(i64::MAX)),
-            (None, Some(expiry)) => expiry,
-            (None, None) if config.query_valid_time => started_at.saturating_add(31_536_000),
+            (Some(ttl), expiry) if (1..=MAX_TTL_SECS).contains(&ttl) => Some(
+                started_at
+                    .saturating_add(ttl as i64)
+                    .min(expiry.unwrap_or(i64::MAX)),
+            ),
+            (None, Some(expiry)) => Some(expiry),
+            (None, None) if needs_lookup => None,
             _ => {
                 rejected += 1;
                 continue;
             }
         };
-        if deadline <= started_at.saturating_add(config.min_remaining_secs as i64) {
+        if deadline
+            .is_some_and(|d| d <= started_at.saturating_add(config.min_remaining_secs as i64))
+        {
             rejected += 1;
             continue;
         }
@@ -552,11 +586,11 @@ pub fn parse(
                 port,
                 enabled: true,
                 credentials: config.upstream_credentials.clone(),
-                expires_at_unix: Some(deadline.max(0) as u64),
+                expires_at_unix: deadline.map(|d| d.max(0) as u64),
                 ca_certificate: None,
                 tls_server_name: None,
             },
-            expires_at: deadline,
+            expires_at: deadline.unwrap_or(0),
             expiry_basis: basis.into(),
             region,
         });
