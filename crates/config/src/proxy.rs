@@ -27,6 +27,8 @@ pub struct InboundConfig {
     pub id: String,
     pub protocol: ProxyProtocol,
     pub listen: SocketAddr,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_affinity: bool,
     #[serde(default = "enabled")]
     pub enabled: bool,
     pub tls: Option<ServerTls>,
@@ -100,6 +102,9 @@ impl ProxyConfig {
                 return Err(invalid(
                     "only HTTPS inbounds require TLS certificate and private key paths",
                 ));
+            }
+            if inbound.worker_affinity && inbound.protocol != ProxyProtocol::Socks5 {
+                return Err(invalid("worker affinity requires a SOCKS5 inbound"));
             }
             if !(1..=1_000_000).contains(&inbound.max_connections) {
                 return Err(invalid("inbound max_connections must be 1–1000000"));

@@ -17,6 +17,7 @@ use tokio_rustls::{
     rustls::{ClientConfig, pki_types::ServerName},
 };
 mod datagram;
+mod workers;
 pub use datagram::DatagramConnection;
 
 #[derive(Clone)]
@@ -80,6 +81,7 @@ impl Upstream {
 }
 pub struct Dialer {
     upstreams: Vec<Arc<Upstream>>,
+    pub(crate) worker_leases: Arc<workers::WorkerLeases>,
     pub(crate) pool: Arc<crate::pool::DynamicPool>,
     pub(crate) subscription_pool: std::sync::OnceLock<Arc<Vec<Arc<Upstream>>>>,
     pub(crate) demand: Arc<crate::demand::Demand>,
@@ -96,6 +98,7 @@ pub struct Dialer {
     router: crate::routing::Router,
     revision: std::sync::atomic::AtomicI64,
     inbound_protocols: std::collections::HashMap<String, String>,
+    worker_affinity_inbounds: std::collections::HashSet<String>,
     timeout: Duration,
     min_lifetime: u64,
     max_header: usize,
@@ -230,8 +233,23 @@ pub struct Connected {
 pub(crate) struct LeaseRetry {
     failed: Option<FailedLease>,
     retried: bool,
+    worker: Option<workers::WorkerKey>,
+    worker_use: Option<workers::WorkerUse>,
 }
 impl LeaseRetry {
+    pub(crate) fn for_worker(worker: Option<[u8; 32]>) -> Self {
+        Self {
+            worker,
+            ..Default::default()
+        }
+    }
+    pub(crate) fn worker_lifetime(
+        &self,
+    ) -> Option<(std::time::Instant, &tokio_util::sync::CancellationToken)> {
+        self.worker_use
+            .as_ref()
+            .map(|usage| (usage.deadline, &usage.cancel))
+    }
     pub fn can_retry(&self) -> bool {
         self.failed.is_some() && !self.retried
     }
@@ -299,6 +317,7 @@ impl Dialer {
             .collect::<Result<_, ProxyError>>()?;
         Ok(Self {
             upstreams,
+            worker_leases: Default::default(),
             pool: Arc::new(crate::pool::DynamicPool::default()),
             subscription_pool: Default::default(),
             demand: Arc::new(crate::demand::Demand::default()),
@@ -318,6 +337,12 @@ impl Dialer {
                 .inbounds
                 .iter()
                 .map(|i| (i.id.clone(), format!("{:?}", i.protocol).to_lowercase()))
+                .collect(),
+            worker_affinity_inbounds: config
+                .inbounds
+                .iter()
+                .filter(|i| i.worker_affinity)
+                .map(|i| i.id.clone())
                 .collect(),
             timeout: Duration::from_millis(config.limits.connect_timeout_ms),
             min_lifetime: config.limits.min_remaining_lifetime_secs,
@@ -360,6 +385,7 @@ impl Dialer {
         if !self.pool.report_failure(lease) {
             return false;
         }
+        self.worker_leases.invalidate(lease);
         if !retry.retried {
             retry.failed = Some(lease.clone());
         }
@@ -523,8 +549,14 @@ impl Dialer {
             _ => None,
         };
         let health_evaluated_at_unix = selection.as_ref().map(|_| crate::routing::unix_now());
+        let worker_affinity = self.worker_affinity(context.inbound.as_deref());
+        let supported =
+            context.transport == hps_domain::SelectionTransport::Tcp || self.capabilities.udp;
+        let worker_supported = !worker_affinity
+            || (context.transport == hps_domain::SelectionTransport::Tcp
+                && decision.action != hps_domain::RouteAction::Direct);
         hps_domain::RouteSimulation {
-            action_supported: context.transport == hps_domain::SelectionTransport::Tcp || self.capabilities.udp || decision.action == hps_domain::RouteAction::Reject,
+            action_supported: (supported && worker_supported) || decision.action == hps_domain::RouteAction::Reject,
             decision,
             selection,
             health_evaluated_at_unix,
@@ -540,6 +572,10 @@ impl Dialer {
         protocol: &str,
         transport: hps_domain::SelectionTransport,
     ) -> bool {
+        let worker_affinity = self.worker_affinity(Some(inbound));
+        if worker_affinity && transport != hps_domain::SelectionTransport::Tcp {
+            return false;
+        }
         self.router
             .potential_actions(inbound, protocol, transport)
             .iter()
@@ -551,7 +587,7 @@ impl Dialer {
                 };
                 match action {
                     hps_domain::RouteAction::Reject => false,
-                    hps_domain::RouteAction::Direct => true,
+                    hps_domain::RouteAction::Direct => !worker_affinity,
                     hps_domain::RouteAction::Node { id } => {
                         query.node = Some(id.clone());
                         self.selection(&query).eligible > 0
@@ -564,15 +600,18 @@ impl Dialer {
                 }
             })
     }
+    fn worker_affinity(&self, inbound: Option<&str>) -> bool {
+        inbound.is_some_and(|id| self.worker_affinity_inbounds.contains(id))
+    }
     pub fn selection(&self, query: &hps_domain::SelectionQuery) -> hps_domain::SelectionDecision {
-        self.select(query, false, None).0
+        self.select(query, false, &LeaseRetry::default()).0
     }
     fn select(
         &self,
         query: &hps_domain::SelectionQuery,
         commit: bool,
-        excluded_identity: Option<&str>,
-    ) -> (hps_domain::SelectionDecision, Option<Arc<Upstream>>) {
+        retry: &LeaseRetry,
+    ) -> workers::Selection {
         let dynamic = self.pool.snapshot();
         let subscriptions = self.subscription_pool.get().cloned().unwrap_or_default();
         let family = query
@@ -587,6 +626,8 @@ impl Dialer {
                 }
             });
         let policy = self.policy.read().unwrap().clone();
+        let worker_affinity =
+            retry.worker.is_some() || self.worker_affinity(query.inbound.as_deref());
         let choices = self
             .upstreams
             .iter()
@@ -599,11 +640,18 @@ impl Dialer {
                 if !upstream.config.enabled {
                     reasons.push("disabled".into());
                 }
+                if worker_affinity
+                    && (upstream.lease_id().is_none()
+                        || upstream.deadline.is_none()
+                        || query.transport != hps_domain::SelectionTransport::Tcp)
+                {
+                    reasons.push("worker_requires_live_lease".into());
+                }
                 if let Some(reason) = self.nodes.blocking_reason(&upstream.config.id) {
                     reasons.push(reason.into());
                 }
                 if self.pool.is_failed(upstream)
-                    || excluded_identity == Some(upstream.identity.as_str())
+                    || retry.excluded_identity() == Some(upstream.identity.as_str())
                 {
                     reasons.push("failed_lease".into());
                 }
@@ -642,7 +690,13 @@ impl Dialer {
                 }
             })
             .collect();
-        self.selector.decide(choices, query, commit)
+        if let Some(worker) = retry.worker {
+            self.worker_leases
+                .select(worker, &self.selector, choices, query, commit)
+        } else {
+            let (decision, upstream) = self.selector.decide(choices, query, commit);
+            (decision, upstream, None)
+        }
     }
     /// A failed supplier lease can be replaced before any business data is sent.
     pub async fn connect(
@@ -704,10 +758,9 @@ impl Dialer {
         };
         let _demand = self.demand.begin(sources);
         let mut pool_changes = self.pool.changes();
-        let excluded = retry.excluded_identity();
         let available = async {
             loop {
-                if self.select(&query, false, excluded).1.is_some() {
+                if self.select(&query, false, retry).1.is_some() {
                     return true;
                 }
                 if !can_refill || pool_changes.changed().await.is_err() {
@@ -794,15 +847,13 @@ impl Dialer {
             return Err(ProxyError::UnsupportedRule);
         }
         if decision.action == hps_domain::RouteAction::Direct {
+            if retry.worker.is_some() {
+                return Err(ProxyError::Rejected);
+            }
             return self.connect_direct(target, decision.clone()).await;
         }
-        let (upstream, demand) = self.admit_route_excluding(
-            target,
-            context,
-            decision,
-            observation,
-            retry.excluded_identity(),
-        )?;
+        let (upstream, demand, worker_use) =
+            self.admit_route_with_retry(target, context, decision, observation, retry)?;
         let progress = Progress::new();
         let outcome = tokio::time::timeout(
             self.timeout,
@@ -819,6 +870,7 @@ impl Dialer {
             }
         }
         if let Ok(connected) = &outcome {
+            retry.worker_use = worker_use;
             self.traffic_feedback(
                 &connected.upstream_id,
                 &connected.identity,
@@ -896,7 +948,14 @@ impl Dialer {
         decision: &hps_domain::RouteDecision,
         observation: &crate::connections::ConnectionGuard,
     ) -> Result<(Arc<Upstream>, crate::demand::DemandGuard), ProxyError> {
-        self.admit_route_excluding(target, context, decision, observation, None)
+        self.admit_route_with_retry(
+            target,
+            context,
+            decision,
+            observation,
+            &LeaseRetry::default(),
+        )
+        .map(|(upstream, demand, _)| (upstream, demand))
     }
     fn route_query(
         target: &Target,
@@ -940,19 +999,32 @@ impl Dialer {
             })
             .collect()
     }
-    fn admit_route_excluding(
+    fn admit_route_with_retry(
         &self,
         target: &Target,
         context: &hps_domain::RoutingContext,
         decision: &hps_domain::RouteDecision,
         observation: &crate::connections::ConnectionGuard,
-        excluded: Option<&str>,
-    ) -> Result<(Arc<Upstream>, crate::demand::DemandGuard), ProxyError> {
+        retry: &LeaseRetry,
+    ) -> Result<
+        (
+            Arc<Upstream>,
+            crate::demand::DemandGuard,
+            Option<workers::WorkerUse>,
+        ),
+        ProxyError,
+    > {
         let query = Self::route_query(target, context, decision);
         let demand = self.demand.begin(self.refill_sources(&query));
-        let (selection, upstream) = self.select(&query, true, excluded);
+        let (selection, upstream, worker_use) = self.select(&query, true, retry);
+        let reused_worker_lease = retry.worker.is_some() && selection.session_reused;
         observation.selection(&selection);
         let upstream = upstream.ok_or(ProxyError::NoUpstream)?;
+        let minimum_lifetime = if reused_worker_lease {
+            0
+        } else {
+            self.minimum_lifetime(&upstream)
+        };
         if !observation.select(hps_domain::ConnectionChoice {
             node_id: upstream.config.id.clone(),
             provider_id: upstream.source.as_ref().map(|(id, _)| id.clone()),
@@ -961,14 +1033,13 @@ impl Dialer {
             upstream_protocol: format!("{:?}", upstream.config.protocol).to_lowercase(),
             expires_at_unix: upstream.config.expires_at_unix,
             remaining_secs_at_admission: remaining(&upstream).map(|r| r.as_secs()),
-            minimum_remaining_secs: self.minimum_lifetime(&upstream),
+            minimum_remaining_secs: minimum_lifetime,
         }) {
             observation.fail("admission", "node_admission_changed", false);
             return Err(ProxyError::NoUpstream);
         }
         if !self.pool.lease_is_current(&upstream)
-            || remaining(&upstream)
-                .is_some_and(|r| r <= Duration::from_secs(self.minimum_lifetime(&upstream)))
+            || remaining(&upstream).is_some_and(|r| r <= Duration::from_secs(minimum_lifetime))
             || (upstream.lease_id().is_none()
                 && !self.health_usable(
                     &upstream.identity,
@@ -988,7 +1059,7 @@ impl Dialer {
             observation.fail("admission", "node_no_longer_eligible", false);
             return Err(ProxyError::NoUpstream);
         }
-        Ok((upstream, demand))
+        Ok((upstream, demand, worker_use))
     }
     async fn connect_direct(
         &self,

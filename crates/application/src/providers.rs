@@ -95,6 +95,7 @@ impl Supervisor {
             .map(|p| (p.id.clone(), hps_provider::fingerprint(p)))
             .collect();
         let mut leases = self.store.active_leases().await?;
+        let worker_leases = current.engine.bound_worker_leases();
         let healthy = current
             .engine
             .probe_plans()
@@ -114,6 +115,7 @@ impl Supervisor {
                     .node_registry()
                     .blocking_reason(&lease.candidate.upstream.id)
                     .is_none(),
+                worker_leases.contains(&lease.id),
                 healthy.contains(&(
                     Some(lease.provider_id.clone()),
                     health_endpoint_key(&lease.candidate.upstream),

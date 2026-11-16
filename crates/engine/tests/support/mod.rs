@@ -96,7 +96,16 @@ pub async fn http_proxy(
     required_auth: Option<&str>,
     status: u16,
 ) -> Server {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    http_proxy_on("127.0.0.1:0", tls, required_auth, status).await
+}
+
+pub async fn http_proxy_on(
+    listen: &str,
+    tls: Option<&Certificate>,
+    required_auth: Option<&str>,
+    status: u16,
+) -> Server {
+    let listener = TcpListener::bind(listen).await.unwrap();
     let address = listener.local_addr().unwrap();
     let acceptor =
         tls.map(|c| tokio_rustls::TlsAcceptor::from(hps_engine::tls::server(&c.config).unwrap().0));
@@ -310,6 +319,7 @@ pub fn inbound(
     tls: Option<&Certificate>,
 ) -> hps_config::InboundConfig {
     hps_config::InboundConfig {
+        worker_affinity: false,
         id: id.into(),
         protocol,
         listen: "127.0.0.1:0".parse().unwrap(),

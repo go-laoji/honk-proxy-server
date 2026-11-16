@@ -159,6 +159,7 @@ async fn real_gateway_shared_engine() {
     let mut upstream_config = ProxyConfig::default();
     upstream_config.routing.default_action = RouteAction::Direct;
     upstream_config.inbounds.push(InboundConfig {
+        worker_affinity: false,
         id: "gateway-http".into(),
         protocol: ProxyProtocol::Http,
         listen: "127.0.0.1:0".parse().unwrap(),
