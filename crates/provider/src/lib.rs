@@ -269,18 +269,17 @@ impl ProviderClient {
         let bytes = self.request(config, None, params, started_at).await?.0;
         let mut result = parse(config, &bytes, started_at)?;
         if config.kind == ProviderKind::Kuaidaili {
-            let proxies = result
-                .nodes
-                .iter()
-                .map(|n| authority(&n.upstream.host, n.upstream.port))
-                .collect::<Vec<_>>()
-                .join(",");
+            self.filter_invalid_kuaidaili_nodes(config, &mut result)
+                .await;
+            if result.nodes.is_empty() {
+                return Err(FetchError::known("all_proxies_invalid"));
+            }
             let time_started = unix_now();
             let bytes = self
                 .request(
                     config,
                     Some("/api/getdpsvalidtime"),
-                    BTreeMap::from([("proxy".into(), proxies)]),
+                    proxy_params(&result.nodes),
                     time_started,
                 )
                 .await
@@ -320,6 +319,37 @@ impl ProviderClient {
             }
         }
         Ok(result)
+    }
+    async fn filter_invalid_kuaidaili_nodes(
+        &self,
+        config: &ProviderConfig,
+        result: &mut FetchResult,
+    ) {
+        // An unavailable check (including unsupported orders) supplies no verdict.
+        // The remaining lifetime is still resolved through the usual lookup.
+        let response = self
+            .request(
+                config,
+                Some("/api/checkdpsvalid"),
+                proxy_params(&result.nodes),
+                unix_now(),
+            )
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes.0).ok());
+        if let Some(response) = response
+            && kdl_success(&response).is_ok()
+            && let Some(validity) = response.get("data").and_then(Value::as_object)
+        {
+            let original_count = result.nodes.len();
+            result.nodes.retain(|node| {
+                validity
+                    .get(&authority(&node.upstream.host, node.upstream.port))
+                    .and_then(Value::as_bool)
+                    != Some(false)
+            });
+            result.rejected += original_count - result.nodes.len();
+        }
     }
     /// These endpoints only read vendor state; never change whitelist, orders or purchases.
     pub async fn diagnostic(
@@ -384,6 +414,14 @@ fn authority(host: &str, port: u16) -> String {
     } else {
         format!("{host}:{port}")
     }
+}
+fn proxy_params(nodes: &[LeaseCandidate]) -> BTreeMap<String, String> {
+    let proxies = nodes
+        .iter()
+        .map(|node| authority(&node.upstream.host, node.upstream.port))
+        .collect::<Vec<_>>()
+        .join(",");
+    BTreeMap::from([("proxy".into(), proxies)])
 }
 fn kdl_success(value: &Value) -> Result<(), FetchError> {
     match value.get("code").and_then(Value::as_i64) {

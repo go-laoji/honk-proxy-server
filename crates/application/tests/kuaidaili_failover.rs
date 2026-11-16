@@ -60,7 +60,7 @@ async fn emulate(
                 }
             }))
         }
-        "/api/getdpsvalidtime" => {
+        "/api/checkdpsvalid" | "/api/getdpsvalidtime" => {
             let proxy = &query["proxy"];
             assert_eq!(
                 vendor
@@ -72,6 +72,9 @@ async fn emulate(
                     .to_string(),
                 *proxy
             );
+            if uri.path() == "/api/checkdpsvalid" {
+                return Json(serde_json::json!({"code": 0, "data": { (proxy): true }}));
+            }
             vendor
                 .lookups
                 .lock()
@@ -111,6 +114,7 @@ impl Fixture {
         edit(&mut config);
         let router = Router::new()
             .route("/api/getdps", get(emulate))
+            .route("/api/checkdpsvalid", get(emulate))
             .route("/api/getdpsvalidtime", get(emulate))
             .with_state(vendor.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
