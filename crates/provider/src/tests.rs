@@ -68,6 +68,115 @@ fn vendor_envelope_and_no_secret_error_bodies() {
 }
 
 #[tokio::test]
+async fn kuaidaili_checks_each_batch_before_looking_up_retained_lifetimes() {
+    use axum::{Json, Router, extract::Query, http::StatusCode, routing::get};
+    use serde_json::json;
+
+    const FIRST: &str = "192.0.2.1:8080";
+    const SECOND: &str = "192.0.2.1:8081";
+    let cases: [(StatusCode, Value, &[&str]); 5] = [
+        (
+            StatusCode::OK,
+            json!({"code": 0, "data": { (FIRST): false, (SECOND): true }}),
+            &[SECOND],
+        ),
+        (
+            StatusCode::OK,
+            json!({"code": 0, "data": { (FIRST): false }}),
+            &[SECOND],
+        ),
+        (
+            StatusCode::OK,
+            json!({"code": 0, "data": { (FIRST): false, (SECOND): false }}),
+            &[],
+        ),
+        (StatusCode::OK, json!({"code": -5}), &[FIRST, SECOND]),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Value::Null,
+            &[FIRST, SECOND],
+        ),
+    ];
+    for (status, validity, retained) in cases {
+        let checked = Arc::new(AtomicUsize::new(0));
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let check = checked.clone();
+        let check_before_lookup = checked.clone();
+        let lookup = lookups.clone();
+        let lifetimes = BTreeMap::from([(FIRST, 420), (SECOND, 600)]);
+        let response_lifetimes = retained
+            .iter()
+            .map(|&proxy| (proxy, lifetimes[proxy]))
+            .collect::<BTreeMap<_, _>>();
+        let router = Router::new()
+            .route(
+                "/api/getdps",
+                get(|| async {
+                    Json(json!({"code": 0, "data": {"count": 2, "proxy_list": [FIRST, SECOND]}}))
+                }),
+            )
+            .route(
+                "/api/checkdpsvalid",
+                get(
+                    move |Query(query): Query<BTreeMap<String, String>>| async move {
+                        check.fetch_add(1, Ordering::Relaxed);
+                        assert_eq!(query["proxy"], format!("{FIRST},{SECOND}"));
+                        assert_eq!(query["secret_id"], "mock-order");
+                        assert_eq!(query["signature"], "mock-token");
+                        (status, Json(validity))
+                    },
+                ),
+            )
+            .route(
+                "/api/getdpsvalidtime",
+                get(
+                    move |Query(query): Query<BTreeMap<String, String>>| async move {
+                        lookup.fetch_add(1, Ordering::Relaxed);
+                        assert_eq!(check_before_lookup.load(Ordering::Relaxed), 1);
+                        assert_eq!(query["proxy"], retained.join(","));
+                        Json(json!({"code": 0, "data": response_lifetimes}))
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = fixture(ProviderKind::Kuaidaili);
+        config.endpoint = format!("http://{}/api/getdps", listener.local_addr().unwrap());
+        config.auth = ProviderAuth::Token {
+            secret_id: "mock-order".into(),
+            token: "mock-token".into(),
+        };
+        config.ttl_secs = Some(180);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let started_at = unix_now();
+        let result = ProviderClient::new(&config)
+            .unwrap()
+            .fetch(&config, started_at)
+            .await;
+        server.abort();
+
+        assert_eq!(checked.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            lookups.load(Ordering::Relaxed),
+            usize::from(!retained.is_empty())
+        );
+        if retained.is_empty() {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "all_proxies_invalid");
+            assert!(!error.outcome_unknown);
+            continue;
+        }
+        let result = result.unwrap();
+        assert_eq!(result.rejected, 2 - retained.len());
+        assert_eq!(result.nodes.len(), retained.len());
+        for (node, &expected) in result.nodes.iter().zip(retained) {
+            assert_eq!(authority(&node.upstream.host, node.upstream.port), expected);
+            let ttl = lifetimes[expected];
+            assert!((started_at + ttl..=unix_now() + ttl).contains(&node.expires_at));
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_an_unsupported_order_with_configured_fallback_gets_a_fixed_lifetime() {
     use axum::{Json, Router, routing::get};
     for (reply, strict, ttl, expected) in [
@@ -113,6 +222,12 @@ async fn only_an_unsupported_order_with_configured_fallback_gets_a_fixed_lifetim
                     Json(serde_json::json!({
                         "code": 0, "data": {"count": 1, "proxy_list": ["192.0.2.1:8080"]}
                     }))
+                }),
+            )
+            .route(
+                "/api/checkdpsvalid",
+                get(|| async {
+                    Json(serde_json::json!({"code": 0, "data": {"192.0.2.1:8080": true}}))
                 }),
             )
             .route("/api/getdpsvalidtime", get(|| async { Json(reply) }));
