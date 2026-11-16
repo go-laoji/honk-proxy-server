@@ -54,7 +54,7 @@ export function providerDraft(
     count: 10,
     ttl_secs: null,
     min_interval_secs: 60,
-    query_valid_time: false,
+    query_valid_time: true,
     method: "GET",
     auth: { type: "none" },
     mode: "append_leases",
@@ -134,6 +134,7 @@ export function refillProblems(draft: ProviderConfig): string[] {
   const minimum = draft.min_remaining_secs ?? 0;
   const { retire_before_secs, forecast_secs } = refill;
   if (
+    (draft.kind !== "kuaidaili" || !draft.query_valid_time) &&
     draft.ttl_secs !== null &&
     [draft.ttl_secs, minimum, retire_before_secs, forecast_secs].every(
       Number.isInteger,
@@ -141,8 +142,9 @@ export function refillProblems(draft: ProviderConfig): string[] {
   ) {
     const window = Math.max(minimum, retire_before_secs) + forecast_secs;
     if (draft.ttl_secs <= window) {
+      const label = draft.kind === "kuaidaili" ? "回退有效期" : "默认有效期";
       problems.push(
-        `默认有效期 ${draft.ttl_secs} 秒必须大于补池所需的 ${window} 秒（取最少剩余时长与提前退出时长中的较大值，再加预估使用窗口）。`,
+        `${label} ${draft.ttl_secs} 秒必须大于补池所需的 ${window} 秒（取最少剩余时长与提前退出时长中的较大值，再加预估使用窗口）。`,
       );
     }
   }
@@ -153,10 +155,7 @@ export function providerFields(
   readOnly: boolean,
   draft: ProviderConfig,
 ): Field[] {
-  const needsTtl =
-    draft.kind === "text" ||
-    draft.kind === "yun_free" ||
-    (draft.kind === "kuaidaili" && !draft.query_valid_time);
+  const needsTtl = draft.kind === "text" || draft.kind === "yun_free";
   const maxBatch =
     draft.refill?.enabled && Number.isInteger(draft.count) && draft.count > 0
       ? Math.min(draft.count, 1000)
@@ -169,12 +168,22 @@ export function providerFields(
     { kind: "url", key: "endpoint", label: "提取 API 地址", required: true },
     toggle("enabled", "启用供应商"),
     number("count", "单次提取数量", 1, 1000),
-    number("ttl_secs", "默认有效期（秒）", 1, 31536000, !needsTtl),
     {
       kind: "boolean",
       key: "query_valid_time",
-      label: "向快代理查询剩余有效期",
+      label: "仅使用快代理返回的有效期",
+      help: "提取后总会查询。关闭后，仅当快代理明确表示订单不支持查询时，才使用配置的回退有效期。",
       when: (draft) => draft.kind === "kuaidaili",
+    },
+    {
+      kind: "number",
+      key: "ttl_secs",
+      label:
+        draft.kind === "kuaidaili" ? "回退有效期（秒）" : "默认有效期（秒）",
+      min: 1,
+      max: 31536000,
+      optional: !needsTtl,
+      when: (value) => value.kind !== "kuaidaili" || !value.query_valid_time,
     },
     {
       kind: "section",
