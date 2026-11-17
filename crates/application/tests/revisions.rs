@@ -563,6 +563,122 @@ async fn refreshed_redacted_draft_preserves_new_and_rotated_credentials_without_
     service.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn shared_config_rejects_stale_drafts_and_keeps_suppliers_when_editing_an_inbound() {
+    let mut config = DaemonConfig::default();
+    config.health.enabled = false;
+    config
+        .proxy
+        .inbounds
+        .push(support::inbound("workers", ProxyProtocol::Socks5, None));
+    let service = Supervisor::boot(
+        Store::open(None, config.clone()).unwrap(),
+        StartupOverrides::default(),
+    )
+    .await
+    .unwrap();
+    service.confirm_startup().await.unwrap();
+    let old_candidate = service.create_revision(input(&config, 1)).await.unwrap();
+    let provider = hps_config::ProviderConfig {
+        id: "leased".into(),
+        name: "Test supplier".into(),
+        enabled: true,
+        endpoint: "https://supplier.invalid/extract".into(),
+        upstream_credentials: Some(UpstreamCredentials {
+            username: "test-user".into(),
+            password: "test-supplier-secret".into(),
+        }),
+        ..Default::default()
+    };
+    let applied = service
+        .edit_provider(provider.id.clone(), Some(provider), 1)
+        .await
+        .unwrap();
+    let workspace = service.workspace().await.unwrap();
+    assert_eq!(workspace.desired_revision, applied.running_revision);
+    assert_eq!(workspace.draft.base_revision, 1);
+    assert!(workspace.desired_toml.contains("[[providers]]"));
+    assert!(workspace.desired_toml.contains("[REDACTED]"));
+    assert!(!workspace.desired_toml.contains("test-supplier-secret"));
+
+    let mut edit = ConfigInput {
+        toml: workspace.draft.toml,
+        expected_revision: workspace.desired_revision,
+        expected_draft_version: Some(workspace.draft.version),
+        note: "entry editor".into(),
+        use_draft_credentials: true,
+    };
+    let stale = service.validate(edit.clone()).await;
+    assert!(!stale.valid);
+    assert_eq!(stale.diagnostics[0].path, "expected_draft_version");
+    assert!(matches!(
+        service.save_draft(edit.clone()).await,
+        Err(ApplicationError::Storage(StorageError::Conflict))
+    ));
+    assert!(matches!(
+        service.create_revision(edit.clone()).await,
+        Err(ApplicationError::Storage(StorageError::Conflict))
+    ));
+    edit.use_draft_credentials = false;
+    let missing = service.validate(edit.clone()).await;
+    assert!(!missing.valid);
+    assert_eq!(missing.diagnostics[0].path, "providers");
+    assert!(matches!(
+        service.create_revision(edit.clone()).await,
+        Err(ApplicationError::Invalid)
+    ));
+    assert!(matches!(
+        service
+            .activate(ConfigActivate {
+                revision: old_candidate.id,
+                expected_revision: workspace.desired_revision,
+                defer_until_restart: false,
+            })
+            .await,
+        Err(ApplicationError::Storage(StorageError::Conflict))
+    ));
+
+    edit.toml = workspace.desired_toml.replace(
+        "protocol = \"socks5\"",
+        "protocol = \"socks5\"\nworker_affinity = true",
+    );
+    let valid = service.validate(edit.clone()).await;
+    assert!(valid.valid);
+    assert_eq!(
+        valid
+            .changes
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect::<Vec<_>>(),
+        ["proxy.inbounds"]
+    );
+    let candidate = service.create_revision(edit).await.unwrap();
+    service
+        .activate(ConfigActivate {
+            revision: candidate.id,
+            expected_revision: workspace.desired_revision,
+            defer_until_restart: false,
+        })
+        .await
+        .unwrap();
+    let running = service.current();
+    assert!(running.config.proxy.inbounds[0].worker_affinity);
+    assert_eq!(running.config.providers.len(), 1);
+    let supplier = &running.config.providers[0];
+    assert_eq!(supplier.id, "leased");
+    assert!(supplier.enabled);
+    assert!(
+        supplier
+            .upstream_credentials
+            .as_ref()
+            .is_some_and(|credentials| {
+                credentials.username == "test-user"
+                    && credentials.password == "test-supplier-secret"
+            })
+    );
+    service.shutdown().await.unwrap();
+}
+
 fn legacy_config() -> DaemonConfig {
     DaemonConfig {
         health: hps_config::HealthConfig {

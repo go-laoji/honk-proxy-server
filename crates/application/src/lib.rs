@@ -444,6 +444,24 @@ impl Supervisor {
                 "configuration changed; reload before editing",
             )]);
         }
+        if input
+            .expected_draft_version
+            .is_some_and(|version| version != workspace.draft.version)
+        {
+            return Err(vec![diagnostic(
+                "expected_draft_version",
+                "shared draft changed; reload before editing",
+            )]);
+        }
+        if input.use_draft_credentials
+            && (input.expected_draft_version.is_none()
+                || workspace.draft.base_revision != input.expected_revision)
+        {
+            return Err(vec![diagnostic(
+                "expected_draft_version",
+                "shared draft is based on an older configuration; reload the desired configuration",
+            )]);
+        }
         let mut config: DaemonConfig =
             toml::from_str(&input.toml).map_err(|error: toml::de::Error| {
                 let (line, column) = error
@@ -463,13 +481,20 @@ impl Supervisor {
                     column: Some(column),
                 }]
             })?;
+        if input.expected_draft_version.is_some()
+            && workspace.desired.config.providers.iter().any(|existing| {
+                !config
+                    .providers
+                    .iter()
+                    .any(|provider| provider.id == existing.id)
+            })
+        {
+            return Err(vec![diagnostic(
+                "providers",
+                "配置缺少已有供应商。请载入期望配置后重试。删除供应商请使用上游供应商页面。",
+            )]);
+        }
         let reference = if input.use_draft_credentials {
-            if input.expected_draft_version != Some(workspace.draft.version) {
-                return Err(vec![diagnostic(
-                    "expected_draft_version",
-                    "shared draft changed; reload before referencing its credentials",
-                )]);
-            }
             &workspace.draft.config
         } else {
             &workspace.desired.config
@@ -571,14 +596,6 @@ impl Supervisor {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(EngineError::ShuttingDown.into());
         }
-        let workspace = self.store.workspace().await?;
-        if workspace.desired.revision.id != input.expected_revision
-            || input
-                .expected_draft_version
-                .is_some_and(|version| version != workspace.draft.version)
-        {
-            return Err(StorageError::Conflict.into());
-        }
         let candidate = self
             .parse(&input)
             .await
@@ -622,6 +639,12 @@ impl Supervisor {
             return Err(StorageError::Conflict.into());
         }
         let target = self.store.revision(input.revision).await?;
+        if target.revision.applied_at.is_none()
+            && input.revision != input.expected_revision
+            && target.revision.parent_id != Some(input.expected_revision)
+        {
+            return Err(StorageError::Conflict.into());
+        }
         let current = self.current();
         if let Err(error) = self.validate_route_nodes(&target.config, &current) {
             self.store
