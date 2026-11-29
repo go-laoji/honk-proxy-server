@@ -136,6 +136,7 @@ fn settings() -> LinuxCaptureConfig {
 fn config(endpoint: SocketAddr) -> ProxyConfig {
     ProxyConfig {
         inbounds: vec![InboundConfig {
+            worker_affinity: false,
             id: "explicit".into(),
             protocol: ProxyProtocol::Http,
             listen: "127.0.0.1:0".parse().unwrap(),

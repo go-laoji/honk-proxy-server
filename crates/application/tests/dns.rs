@@ -149,6 +149,7 @@ async fn dns_static_egress_cannot_reenter_its_own_proxy_inlet() {
     let mut config = DaemonConfig::default();
     config.health.enabled = false;
     config.proxy.inbounds = vec![InboundConfig {
+        worker_affinity: false,
         id: "local".into(),
         protocol: ProxyProtocol::Http,
         listen: inlet,

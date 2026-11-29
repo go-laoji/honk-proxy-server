@@ -343,6 +343,7 @@ mod tests {
         let mut config = DaemonConfig::default();
         config.health.enabled = false;
         config.proxy.inbounds.push(hps_config::InboundConfig {
+            worker_affinity: false,
             id: "alert".into(),
             protocol: hps_config::ProxyProtocol::Http,
             listen: "127.0.0.1:0".parse().unwrap(),

@@ -283,6 +283,7 @@ async fn real_nonlocal_destination_policy_route() {
     let mut proxy = ProxyConfig::default();
     proxy.routing.default_action = RouteAction::Direct;
     proxy.inbounds.push(InboundConfig {
+        worker_affinity: false,
         id: "nonlocal-http".into(),
         protocol: ProxyProtocol::Http,
         listen: "127.0.0.1:0".parse().unwrap(),

@@ -25,6 +25,7 @@ id = "browser-socks"
 protocol = "socks5"
 listen = "127.0.0.1:17903"
 enabled = true
+# worker_affinity = true # For clients sending a worker label and using supplier leases.
 max_connections = 256
 bytes_per_second = 0
 

@@ -41,6 +41,28 @@ curl --proxy https://proxy.example:17902 \
 
 SOCKS5 仅提供无认证 CONNECT，支持 IPv4、IPv6 和域名。BIND/UDP ASSOCIATE 返回不支持；只提供用户名密码认证方法的客户端收到无可接受方法。`socks5h` 将目标域名交给本项目再传至上游；HTTP/CONNECT 的域名也传至所选上游。本项目当前仅通过系统解析器解析上游端点本身；完整 DNS 策略在 T09。浏览器自身的 DoH、DNS、PAC 和绕过策略可能影响哪些流量进入代理，需按客户端配置判断。
 
+## 为 worker 绑定供应商短效租约
+
+在现有 SOCKS5 入口的配置中加入 `worker_affinity = true`。如果从头配置专用入口，可以使用：
+
+```toml
+[[proxy.inbounds]]
+id = "patent-socks"
+protocol = "socks5"
+listen = "127.0.0.1:50943"
+worker_affinity = true
+```
+
+入口从路由允许的供应商短效租约中选点，沿用已启用的[自动补池](replenishment-usage.md)。组绑定可用于选择供应商。首次分配检查最小剩余寿命，已绑定的 worker 可以把当前节点用到租约实际到期。代理提前失效时也会换节点。已有隧道在租约到期或此 worker 被重新分配时关闭。空闲节点不足时返回 SOCKS5 不可达，客户端可稍后重试。入口只支持 TCP CONNECT，`direct` 动作会返回规则拒绝。
+
+客户端通过 SOCKS5 用户名字段传一个跨连接稳定、不同 worker 之间唯一的标签。密码字段使用任意非空占位值。标签用于内存中的节点绑定，密码内容不参与验证。例如：
+
+```sh
+curl --proxy socks5h://worker-a:label@127.0.0.1:50943 https://example.com/
+```
+
+`patent-query` 设置 `MOLI_HONK_PROXY_URL=socks5h://127.0.0.1:50943` 后自动生成标签，Moli 子进程重启时仍会沿用原标签。独占覆盖同一个 Daemon 上开启该选项的入口，按供应商端点 IP 或主机名区分，忽略端口。停掉客户端后，绑定最多保留到当前租约到期。普通入口继续按原来的分组策略选点。供应商如果让多个端点共用公网出口，需要在来源侧保证节点出口独立。连接详情以 `worker_lease` 和 `worker_session` 记录选点与复用。
+
 ## 选择、失败与资源限制
 
 - 静态节点按轮转游标选择；禁用、过期、剩余寿命不大于准入窗口的节点被排除。此筛选不代表健康探测通过，完整组策略由 T08/T10 交付。

@@ -43,6 +43,7 @@ async fn actual_http_typed_clients_review_concrete_ids_keep_new_flows_and_return
     config.health.enabled = false;
     config.proxy.routing.default_action = hps_domain::RouteAction::Direct;
     config.proxy.inbounds.push(hps_config::InboundConfig {
+        worker_affinity: false,
         id: "http".into(),
         protocol: hps_config::ProxyProtocol::Http,
         listen: "127.0.0.1:0".parse().unwrap(),

@@ -105,6 +105,7 @@ async fn real_transparent_tcp_shared_engine() {
     upstream_config.routing.default_action = RouteAction::Direct;
     for (id, protocol) in ids.into_iter().zip(protocols) {
         upstream_config.inbounds.push(InboundConfig {
+            worker_affinity: false,
             id: id.into(),
             protocol,
             listen: "127.0.0.1:0".parse().unwrap(),

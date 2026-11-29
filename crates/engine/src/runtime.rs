@@ -104,6 +104,9 @@ pub(crate) struct Session {
     _admission: Arc<Admission>,
 }
 impl Session {
+    pub fn worker_affinity(&self) -> bool {
+        self.entry.config.worker_affinity
+    }
     pub fn udp_target_permits(&self) -> Option<(Permit, Permit)> {
         Some((
             self.global_capacity.acquire(self.limits.max_connections)?,
@@ -196,6 +199,7 @@ impl Engine {
             dialer.demand = old.dialer.demand.clone();
             dialer.health = old.dialer.health.clone();
             dialer.nodes = old.dialer.nodes.clone();
+            dialer.worker_leases = old.dialer.worker_leases.clone();
         }
         let mut preparation = Sha256::new();
         preparation.update(serde_json::to_vec(&config).map_err(|_| EngineError::Configuration)?);
@@ -368,6 +372,9 @@ impl Engine {
     }
     pub fn dynamic_pool(&self) -> Arc<crate::pool::DynamicPool> {
         self.dialer.pool.clone()
+    }
+    pub fn bound_worker_leases(&self) -> std::collections::HashSet<i64> {
+        self.dialer.worker_leases.live_ids()
     }
     pub fn node_registry(&self) -> Arc<crate::nodes::NodeRegistry> {
         self.dialer.nodes.clone()

@@ -56,6 +56,7 @@ mod tests {
         config.health.enabled = false;
         config.proxy.routing.default_action = hps_domain::RouteAction::Reject;
         config.proxy.inbounds.push(hps_config::InboundConfig {
+            worker_affinity: false,
             id: "observe".into(),
             protocol: hps_config::ProxyProtocol::Http,
             listen: "127.0.0.1:0".parse().unwrap(),
