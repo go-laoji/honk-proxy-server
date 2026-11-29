@@ -128,3 +128,90 @@ test("shared config draft conflicts, activation, redacted export, pending restar
     await peer.close();
   }
 });
+
+test("opening the workbench after adding a supplier keeps it through activation", async ({
+  page,
+  request,
+}) => {
+  const getWorkspace = async () =>
+    (await request.get("/api/v1/config/workspace")).json();
+  const before = await getWorkspace();
+  const id = "workbench-supplier";
+  const editor = page.getByRole("textbox", { name: "配置 TOML", exact: true });
+  const status = page.getByRole("main").getByRole("status");
+  try {
+    await page.goto("/console/config.html");
+    await expect(editor).toHaveValue(/instance_name/);
+    const supplier = await request.post(`/api/v1/providers/${id}/save`, {
+      data: {
+        expected_revision: before.desired_revision,
+        configuration: {
+          id,
+          name: "Workbench supplier",
+          enabled: true,
+          endpoint: "https://supplier.invalid/extract",
+          upstream_credentials: {
+            username: "workbench-test",
+            password: "workbench-test-secret",
+          },
+        },
+      },
+    });
+    expect(supplier.ok()).toBe(true);
+    const added = await getWorkspace();
+    expect(added.draft.base_revision).not.toBe(added.desired_revision);
+    await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+    await expect(page.getByRole("main").getByRole("alert")).toContainText(
+      "configuration changed",
+    );
+
+    await page.reload();
+    await expect(status).toContainText(
+      "共享草稿基于旧版本，已载入最新期望配置",
+    );
+    await expect(editor).toHaveValue(/id = "workbench-supplier"/);
+    await expect(editor).not.toHaveValue(/workbench-test-secret/);
+    await page
+      .getByRole("button", { name: "重新载入草稿", exact: true })
+      .click();
+    await expect(editor).toHaveValue(/id = "workbench-supplier"/);
+    const current = await editor.inputValue();
+    await editor.fill(
+      current.replace("max_connections = 8\n", "max_connections = 9\n"),
+    );
+    await page.getByRole("button", { name: "校验并预览", exact: true }).click();
+    await expect(status).toContainText("校验通过");
+    await page.getByRole("button", { name: "保存版本", exact: true }).click();
+    await expect(status).toContainText("已保存，尚未激活");
+    const saved = await getWorkspace();
+    await page
+      .getByRole("button", {
+        name: `激活 r${saved.revisions[0].id}`,
+        exact: true,
+      })
+      .click();
+    await expect(status).toContainText("已应用到实际运行代际");
+    await expect(editor).toHaveValue(/id = "workbench-supplier"/);
+    expect((await getWorkspace()).current_toml).toContain(
+      "max_connections = 9",
+    );
+    const retained = await request.get(`/api/v1/providers/${id}`);
+    expect(retained.ok()).toBe(true);
+    expect(
+      (await retained.json()).provider.configuration.upstream_credentials,
+    ).toEqual({
+      username: "[REDACTED]",
+      password: "[REDACTED]",
+    });
+  } finally {
+    const current = await getWorkspace();
+    if (current.desired_revision !== before.desired_revision) {
+      await request.post("/api/v1/config/rollback", {
+        data: {
+          revision: before.desired_revision,
+          expected_revision: current.desired_revision,
+        },
+      });
+    }
+  }
+});

@@ -29,20 +29,39 @@ const message = (error: unknown) =>
       ? error
       : JSON.stringify(error);
 
+type EditorConfig = {
+  toml: string;
+  expected_revision: number;
+  expected_draft_version: number;
+  use_draft_credentials: boolean;
+};
+
+function editorFromWorkspace(
+  state: ConfigWorkspace,
+  preferDraft = true,
+): EditorConfig {
+  const useDraft =
+    preferDraft && state.draft.base_revision === state.desired_revision;
+  return {
+    toml: useDraft ? state.draft.toml : state.desired_toml,
+    expected_revision: state.desired_revision,
+    expected_draft_version: state.draft.version,
+    use_draft_credentials: useDraft,
+  };
+}
+
+const staleDraftNotice = "共享草稿基于旧版本，已载入最新期望配置。";
+
 export default function ConfigPage({
   refreshService,
 }: {
   refreshService: () => Promise<void>;
 }) {
   const [workspace, setWorkspace] = useState<ConfigWorkspace | null>(null);
-  const [editor, setEditor] = useState("");
-  const [useDraftCredentials, setUseDraftCredentials] = useState(true);
+  const [editor, setEditor] = useState<EditorConfig | null>(null);
   const [note, setNote] = useState("");
   const [validation, setValidation] = useState<ConfigValidation | null>(null);
-  const [validated, setValidated] = useState<{
-    text: string;
-    head: number;
-  } | null>(null);
+  const [validated, setValidated] = useState<EditorConfig | null>(null);
   const [saved, setSaved] = useState<ConfigRevision | null>(null);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
@@ -83,7 +102,9 @@ export default function ConfigPage({
       .then((state) => {
         if (!controller.signal.aborted) {
           setWorkspace(state);
-          setEditor(state.draft.toml);
+          const loaded = editorFromWorkspace(state);
+          setEditor(loaded);
+          if (!loaded.use_draft_credentials) setInfo(staleDraftNotice);
         }
       })
       .catch((cause) => {
@@ -94,18 +115,28 @@ export default function ConfigPage({
       controller.abort();
     };
   }, []);
-  async function reload(replaceEditor = false) {
+  async function reload() {
     const state = await getJson<ConfigWorkspace>("api/v1/config/workspace");
     if (mounted.current) {
       setWorkspace(state);
       setValidation(null);
       setValidated(null);
-      if (replaceEditor) {
-        setEditor(state.draft.toml);
-        setUseDraftCredentials(true);
-      }
     }
     return state;
+  }
+  async function reloadEditor(preferDraft: boolean) {
+    const state = await reload();
+    if (!mounted.current) return;
+    const loaded = editorFromWorkspace(state, preferDraft);
+    setEditor(loaded);
+    setSaved(null);
+    setInfo(
+      preferDraft
+        ? loaded.use_draft_credentials
+          ? "已重新载入共享草稿。"
+          : staleDraftNotice
+        : "已载入最新期望配置。",
+    );
   }
   async function run(label: string, operation: () => Promise<void>) {
     setPending(label);
@@ -121,11 +152,8 @@ export default function ConfigPage({
   }
   function body() {
     return {
-      toml: editor,
-      expected_revision: workspace!.desired_revision,
-      expected_draft_version: workspace!.draft.version,
+      ...editor!,
       note: note || "控制台保存",
-      use_draft_credentials: useDraftCredentials,
     };
   }
   async function validate() {
@@ -135,7 +163,7 @@ export default function ConfigPage({
     );
     if (mounted.current) {
       setValidation(result);
-      setValidated({ text: editor, head: workspace!.desired_revision });
+      setValidated(editor);
       setInfo(
         result.valid
           ? "校验通过。请审阅差异后保存版本，再激活。"
@@ -152,26 +180,30 @@ export default function ConfigPage({
       revision,
       expected_revision: workspace!.desired_revision,
     });
-    await reload();
+    const state = await reload();
     await refreshService();
-    if (mounted.current)
+    if (mounted.current) {
+      if (saved?.id === revision) {
+        setEditor(editorFromWorkspace(state, false));
+        setSaved(null);
+      }
       setInfo(
         `激活记录 #${result.activation_id}：${result.state === "applied" ? "已应用到实际运行代际" : `已保存期望版本，需重启 Daemon：${result.restart_required.join("、")}`}。`,
       );
+    }
   }
   async function importFile(file: File) {
     if (file.size > 2 * 1024 * 1024) throw new Error("导入文件不能超过 2 MiB");
     const text = await file.text();
     if (mounted.current) {
-      setEditor(text);
-      setUseDraftCredentials(false);
+      setEditor({ ...editorFromWorkspace(workspace!, false), toml: text });
       setValidation(null);
       setValidated(null);
       setSaved(null);
       setInfo("文件已载入编辑器。先校验和审阅差异，尚未保存或激活。");
     }
   }
-  if (!workspace)
+  if (!workspace || !editor)
     return (
       <section className="panel p-8">
         <p role={error ? "alert" : "status"}>
@@ -181,8 +213,9 @@ export default function ConfigPage({
     );
   const valid = Boolean(
     validation?.valid &&
-    validated?.text === editor &&
-    validated.head === workspace.desired_revision,
+    validated === editor &&
+    editor.expected_revision === workspace.desired_revision &&
+    editor.expected_draft_version === workspace.draft.version,
   );
   return (
     <>
@@ -193,7 +226,7 @@ export default function ConfigPage({
         >
           <h2 className="font-semibold">关联版本 r{revisionLink}</h2>
           <p className="muted text-xs leading-6">
-            此处只读展示脱敏版本内容。编辑器保持共享草稿；保存候选与激活分别执行。
+            此处只读展示脱敏版本内容。保存候选与激活分别执行。
           </p>
           {linkedError ? (
             <p role="alert" className="break-words text-sm text-console-danger">
@@ -276,13 +309,7 @@ export default function ConfigPage({
             <button
               className="btn"
               disabled={Boolean(pending)}
-              onClick={() =>
-                void run("reload", async () => {
-                  await reload(true);
-                  setSaved(null);
-                  setInfo("已重新载入共享草稿和最新版本。");
-                })
-              }
+              onClick={() => void run("reload", () => reloadEditor(true))}
             >
               <RefreshCw size={14} />
               重新载入草稿
@@ -290,13 +317,9 @@ export default function ConfigPage({
             <button
               className="btn"
               disabled={Boolean(pending)}
-              onClick={() => {
-                setEditor(workspace.desired_toml);
-                setUseDraftCredentials(false);
-                setValidation(null);
-                setValidated(null);
-                setSaved(null);
-              }}
+              onClick={() =>
+                void run("load-desired", () => reloadEditor(false))
+              }
             >
               载入期望配置
             </button>
@@ -341,9 +364,12 @@ export default function ConfigPage({
             <textarea
               id="config-toml"
               spellCheck={false}
-              value={editor}
+              value={editor.toml}
               disabled={Boolean(pending)}
-              onChange={(event) => setEditor(event.target.value)}
+              onChange={(event) => {
+                setEditor({ ...editor, toml: event.target.value });
+                setSaved(null);
+              }}
               className="field editor-field min-h-[25rem]"
             />
           </label>
@@ -369,8 +395,18 @@ export default function ConfigPage({
               disabled={Boolean(pending)}
               onClick={() =>
                 void run("draft", async () => {
-                  await postJson("api/v1/config/draft", body());
+                  const draft = await postJson<ConfigWorkspace["draft"]>(
+                    "api/v1/config/draft",
+                    body(),
+                  );
                   await reload();
+                  setEditor({
+                    toml: draft.toml,
+                    expected_revision: draft.base_revision,
+                    expected_draft_version: draft.version,
+                    use_draft_credentials: true,
+                  });
+                  setSaved(null);
                   setInfo("共享草稿已保存，尚未激活。");
                 })
               }
@@ -531,8 +567,10 @@ export default function ConfigPage({
                             const exported = await getJson<{ toml: string }>(
                               `api/v1/config/revisions/${revision.id}`,
                             );
-                            setEditor(exported.toml);
-                            setUseDraftCredentials(false);
+                            setEditor({
+                              ...editorFromWorkspace(workspace, false),
+                              toml: exported.toml,
+                            });
                             setValidation(null);
                             setValidated(null);
                             setSaved(null);
@@ -544,19 +582,22 @@ export default function ConfigPage({
                       >
                         载入
                       </button>
-                      {revision.id !== workspace.desired_revision && (
-                        <button
-                          className="btn"
-                          aria-label={`激活版本 ${revision.id}`}
-                          disabled={Boolean(pending)}
-                          onClick={() =>
-                            void run("activate", () => activate(revision.id))
-                          }
-                        >
-                          <Play size={13} />
-                          激活
-                        </button>
-                      )}
+                      {revision.id !== workspace.desired_revision &&
+                        (revision.applied_at ||
+                          revision.parent_id ===
+                            workspace.desired_revision) && (
+                          <button
+                            className="btn"
+                            aria-label={`激活版本 ${revision.id}`}
+                            disabled={Boolean(pending)}
+                            onClick={() =>
+                              void run("activate", () => activate(revision.id))
+                            }
+                          >
+                            <Play size={13} />
+                            激活
+                          </button>
+                        )}
                       {revision.applied_at &&
                         revision.id !== workspace.desired_revision && (
                           <button
