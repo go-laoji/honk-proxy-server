@@ -188,6 +188,36 @@ impl DaemonConfig {
                 }
             }
         }
+        for inbound in &mut self.proxy.inbounds {
+            if let Some(credentials) = &mut inbound.credentials {
+                let old = original
+                    .proxy
+                    .inbounds
+                    .iter()
+                    .find(|old| old.id == inbound.id)
+                    .and_then(|old| old.credentials.as_ref());
+                if credentials.username == "[REDACTED]" {
+                    credentials.username = old
+                        .ok_or_else(|| {
+                            ConfigError::Invalid(
+                                "redacted inbound credentials have no existing reference".into(),
+                            )
+                        })?
+                        .username
+                        .clone();
+                }
+                if credentials.password == "[REDACTED]" {
+                    credentials.password = old
+                        .ok_or_else(|| {
+                            ConfigError::Invalid(
+                                "redacted inbound credentials have no existing reference".into(),
+                            )
+                        })?
+                        .password
+                        .clone();
+                }
+            }
+        }
         for upstream in &mut self.proxy.upstreams {
             if let Some(credentials) = &mut upstream.credentials {
                 let old = original
@@ -300,6 +330,12 @@ impl DaemonConfig {
             .iter()
             .map(ProviderConfig::redacted)
             .collect();
+        for inbound in &mut config.proxy.inbounds {
+            if let Some(credentials) = &mut inbound.credentials {
+                credentials.username = "[REDACTED]".into();
+                credentials.password = "[REDACTED]".into();
+            }
+        }
         for upstream in &mut config.proxy.upstreams {
             if let Some(credentials) = &mut upstream.credentials {
                 credentials.username = "[REDACTED]".into();

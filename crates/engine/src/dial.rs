@@ -336,7 +336,7 @@ impl Dialer {
             inbound_protocols: config
                 .inbounds
                 .iter()
-                .map(|i| (i.id.clone(), format!("{:?}", i.protocol).to_lowercase()))
+                .map(|i| (i.id.clone(), i.protocol.as_str().to_owned()))
                 .collect(),
             worker_affinity_inbounds: config
                 .inbounds

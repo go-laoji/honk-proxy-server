@@ -342,9 +342,12 @@ impl Supervisor {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             })
-            || c.inbound_protocol
-                .as_ref()
-                .is_some_and(|p| !matches!(p.as_str(), "http" | "https" | "socks5" | "transparent"))
+            || c.inbound_protocol.as_ref().is_some_and(|p| {
+                !matches!(
+                    p.as_str(),
+                    "http" | "https" | "socks5" | "mixed" | "transparent"
+                )
+            })
             || c.process.as_ref().is_some_and(|p| {
                 p.pid == 0
                     || p.cgroup_id == 0

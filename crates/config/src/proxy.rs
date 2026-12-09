@@ -11,6 +11,34 @@ pub enum ProxyProtocol {
     Socks5,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboundProtocol {
+    Http,
+    Https,
+    Socks5,
+    Mixed,
+}
+impl InboundProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Socks5 => "socks5",
+            Self::Mixed => "mixed",
+        }
+    }
+}
+impl From<ProxyProtocol> for InboundProtocol {
+    fn from(protocol: ProxyProtocol) -> Self {
+        match protocol {
+            ProxyProtocol::Http => Self::Http,
+            ProxyProtocol::Https => Self::Https,
+            ProxyProtocol::Socks5 => Self::Socks5,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyConfig {
@@ -25,17 +53,31 @@ pub struct ProxyConfig {
 #[serde(deny_unknown_fields)]
 pub struct InboundConfig {
     pub id: String,
-    pub protocol: ProxyProtocol,
+    pub protocol: InboundProtocol,
     pub listen: SocketAddr,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worker_affinity: bool,
     #[serde(default = "enabled")]
     pub enabled: bool,
     pub tls: Option<ServerTls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<InboundCredentials>,
     #[serde(default = "entry_connections")]
     pub max_connections: usize,
     #[serde(default)]
     pub bytes_per_second: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboundCredentials {
+    pub username: String,
+    pub password: String,
+}
+impl std::fmt::Debug for InboundCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InboundCredentials([REDACTED])")
+    }
 }
 
 const fn enabled() -> bool {
@@ -98,13 +140,31 @@ impl ProxyConfig {
             if inbound.enabled && inbound.listen.port() != 0 && !addresses.insert(inbound.listen) {
                 return Err(invalid("enabled inbounds cannot share a listen address"));
             }
-            if (inbound.protocol == ProxyProtocol::Https) != inbound.tls.is_some() {
+            if (inbound.protocol == InboundProtocol::Https) != inbound.tls.is_some() {
                 return Err(invalid(
                     "only HTTPS inbounds require TLS certificate and private key paths",
                 ));
             }
-            if inbound.worker_affinity && inbound.protocol != ProxyProtocol::Socks5 {
+            if inbound.worker_affinity && inbound.protocol != InboundProtocol::Socks5 {
                 return Err(invalid("worker affinity requires a SOCKS5 inbound"));
+            }
+            if inbound.worker_affinity && inbound.credentials.is_some() {
+                return Err(invalid(
+                    "inbound credentials cannot be combined with worker_affinity",
+                ));
+            }
+            if let Some(credentials) = &inbound.credentials
+                && (credentials.username.is_empty()
+                    || credentials.username.contains(':')
+                    || credentials.username.chars().any(char::is_control)
+                    || credentials.username.len() > 255
+                    || credentials.password.is_empty()
+                    || credentials.password.chars().any(char::is_control)
+                    || credentials.password.len() > 255)
+            {
+                return Err(invalid(
+                    "inbound credentials require a 1–255 byte username without colon or control characters and a 1–255 byte password without control characters",
+                ));
             }
             if !(1..=1_000_000).contains(&inbound.max_connections) {
                 return Err(invalid("inbound max_connections must be 1–1000000"));
@@ -280,5 +340,108 @@ mod tests {
         assert!(!error.to_string().contains("private-password"));
         assert!(valid_host("::1"));
         assert!(!valid_host("user:password@host"));
+    }
+
+    #[test]
+    fn mixed_inbound_and_optional_inbound_credentials_validate_and_redact() {
+        let body = r#"
+[[proxy.inbounds]]
+id = "unified"
+protocol = "mixed"
+listen = "127.0.0.1:17904"
+[proxy.inbounds.credentials]
+username = "gateway-user"
+password = "secret:with:colons"
+
+[[proxy.routing.rules]]
+id = "mixed-direct"
+action = { kind = "direct" }
+[proxy.routing.rules.conditions]
+inbound_protocols = ["mixed"]
+"#;
+        let config = crate::DaemonConfig::from_toml(body).unwrap();
+        assert_eq!(config.proxy.inbounds[0].protocol, InboundProtocol::Mixed);
+        assert!(!format!("{config:?}").contains("secret:with:colons"));
+
+        let redacted = config.redacted();
+        let redacted_toml = toml::to_string(&redacted).unwrap();
+        assert!(!redacted_toml.contains("secret:with:colons"));
+        assert!(!redacted_toml.contains("gateway-user"));
+
+        let mut restored = redacted.clone();
+        restored.restore_redacted(&config).unwrap();
+        let creds = restored.proxy.inbounds[0].credentials.as_ref().unwrap();
+        assert_eq!(creds.username, "gateway-user");
+        assert_eq!(creds.password, "secret:with:colons");
+
+        let mut no_ref = redacted;
+        assert!(
+            no_ref
+                .restore_redacted(&crate::DaemonConfig::default())
+                .is_err()
+        );
+
+        // Mixed + TLS must be rejected
+        assert!(
+            crate::DaemonConfig::from_toml(
+                r#"
+[[proxy.inbounds]]
+id = "bad-tls"
+protocol = "mixed"
+listen = "127.0.0.1:17904"
+[proxy.inbounds.tls]
+certificate = "cert.pem"
+private_key = "key.pem"
+"#,
+            )
+            .is_err()
+        );
+
+        // worker_affinity + credentials must be rejected
+        assert!(
+            crate::DaemonConfig::from_toml(
+                r#"
+[[proxy.inbounds]]
+id = "bad-affinity"
+protocol = "socks5"
+listen = "127.0.0.1:17903"
+worker_affinity = true
+[proxy.inbounds.credentials]
+username = "u"
+password = "p"
+"#,
+            )
+            .is_err()
+        );
+
+        // Colon in username or empty password must be rejected
+        assert!(
+            crate::DaemonConfig::from_toml(
+                r#"
+[[proxy.inbounds]]
+id = "bad-user"
+protocol = "http"
+listen = "127.0.0.1:17901"
+[proxy.inbounds.credentials]
+username = "bad:user"
+password = "secret"
+"#,
+            )
+            .is_err()
+        );
+        assert!(
+            crate::DaemonConfig::from_toml(
+                r#"
+[[proxy.inbounds]]
+id = "bad-pass"
+protocol = "http"
+listen = "127.0.0.1:17901"
+[proxy.inbounds.credentials]
+username = "user"
+password = ""
+"#,
+            )
+            .is_err()
+        );
     }
 }

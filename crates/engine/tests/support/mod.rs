@@ -315,16 +315,17 @@ pub async fn origin(tls: Option<&Certificate>) -> Server {
 
 pub fn inbound(
     id: &str,
-    protocol: ProxyProtocol,
+    protocol: impl Into<hps_config::InboundProtocol>,
     tls: Option<&Certificate>,
 ) -> hps_config::InboundConfig {
     hps_config::InboundConfig {
         worker_affinity: false,
         id: id.into(),
-        protocol,
+        protocol: protocol.into(),
         listen: "127.0.0.1:0".parse().unwrap(),
         enabled: true,
         tls: tls.map(|certificate| certificate.config.clone()),
+        credentials: None,
         max_connections: 64,
         bytes_per_second: 0,
     }

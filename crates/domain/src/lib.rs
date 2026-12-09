@@ -122,11 +122,19 @@ pub struct Capabilities {
     pub http_proxy: FeatureCapability,
     pub https_proxy: FeatureCapability,
     pub socks5_proxy: FeatureCapability,
+    #[serde(default = "unreported_mixed")]
+    pub mixed_proxy: FeatureCapability,
     #[serde(default = "unreported_udp")]
     pub socks5_udp: FeatureCapability,
     pub linux_ebpf: EbpfCapability,
 }
 
+fn unreported_mixed() -> FeatureCapability {
+    FeatureCapability {
+        available: false,
+        reason: Some("服务未报告混合入口能力".into()),
+    }
+}
 fn unreported_udp() -> FeatureCapability {
     FeatureCapability {
         available: false,
@@ -143,6 +151,7 @@ impl Capabilities {
         capabilities.http_proxy = available.clone();
         capabilities.https_proxy = available.clone();
         capabilities.socks5_proxy = available.clone();
+        capabilities.mixed_proxy = available.clone();
         capabilities.socks5_udp = available;
         capabilities
     }
@@ -157,6 +166,7 @@ impl Capabilities {
             http_proxy: pending.clone(),
             https_proxy: pending.clone(),
             socks5_proxy: pending.clone(),
+            mixed_proxy: pending.clone(),
             socks5_udp: pending,
             linux_ebpf: EbpfCapability {
                 platform_supported: cfg!(target_os = "linux"),
@@ -265,6 +275,8 @@ pub struct InboundStatus {
     pub protocol: String,
     pub configured_listen: String,
     pub configured_enabled: bool,
+    #[serde(default)]
+    pub auth_enabled: bool,
     #[serde(default)]
     pub runtime_override: Option<bool>,
     pub listen: Option<String>,

@@ -28,10 +28,11 @@ async fn fixture() -> (
     config.proxy.inbounds.push(hps_config::InboundConfig {
         worker_affinity: false,
         id: "observed-http".into(),
-        protocol: hps_config::ProxyProtocol::Http,
+        protocol: hps_config::InboundProtocol::Http,
         listen: "127.0.0.1:0".parse().unwrap(),
         enabled: true,
         tls: None,
+        credentials: None,
         max_connections: 32,
         bytes_per_second: 0,
     });
