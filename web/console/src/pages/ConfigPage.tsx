@@ -217,6 +217,9 @@ export default function ConfigPage({
     editor.expected_revision === workspace.desired_revision &&
     editor.expected_draft_version === workspace.draft.version,
   );
+  const previousRevision = workspace.revisions.find(
+    (rev) => rev.id < workspace.running_revision,
+  );
   return (
     <>
       {revisionLink && (
@@ -272,6 +275,26 @@ export default function ConfigPage({
           icon={Database}
         />
       </div>
+      {previousRevision && (
+        <div className="panel panel-body mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="muted">
+            当前生效 <strong>r{workspace.running_revision}</strong>，上一版本为{" "}
+            <strong>r{previousRevision.id}</strong>
+            {previousRevision.note ? `（${previousRevision.note}）` : ""}
+          </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={Boolean(pending)}
+            onClick={() =>
+              void run("rollback", () => activate(previousRevision.id, true))
+            }
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            快速回滚到 r{previousRevision.id}
+          </button>
+        </div>
+      )}
       {workspace.pending_restart.length > 0 && (
         <p className="mt-5 rounded-xl border border-console-warning-border bg-console-warning-soft p-4 text-sm leading-7 text-console-warning">
           期望配置尚需重启：{workspace.pending_restart.join("、")}。当前仍运行 r

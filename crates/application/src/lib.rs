@@ -1028,6 +1028,85 @@ impl Supervisor {
             .find(|entry| entry.id == id)
             .ok_or_else(|| EngineError::NotFound.into())
     }
+    pub async fn save_inbound(
+        self: &Arc<Self>,
+        inbound: hps_config::InboundConfig,
+    ) -> Result<ConfigActivationResult, ApplicationError> {
+        self.tracked(move |service| async move {
+            let current = service.current();
+            let mut config = current.base_config.clone();
+            let id = inbound.id.clone();
+            let updated = if let Some(slot) = config
+                .proxy
+                .inbounds
+                .iter_mut()
+                .find(|entry| entry.id == id)
+            {
+                *slot = inbound;
+                true
+            } else {
+                config.proxy.inbounds.push(inbound);
+                false
+            };
+            config
+                .restore_redacted(&current.base_config)
+                .map_err(|_| ApplicationError::Invalid)?;
+            let revision = service
+                .create_revision(ConfigInput {
+                    toml: toml::to_string(&config).map_err(|_| ApplicationError::Invalid)?,
+                    expected_revision: current.revision,
+                    expected_draft_version: None,
+                    note: if updated {
+                        format!("Update inbound {id}")
+                    } else {
+                        format!("Add inbound {id}")
+                    },
+                    use_draft_credentials: false,
+                })
+                .await?;
+            service
+                .activate(ConfigActivate {
+                    revision: revision.id,
+                    expected_revision: current.revision,
+                    defer_until_restart: false,
+                })
+                .await
+        })
+        .await
+    }
+    pub async fn delete_inbound(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<ConfigActivationResult, ApplicationError> {
+        let id = id.to_owned();
+        self.tracked(move |service| async move {
+            let current = service.current();
+            let mut config = current.base_config.clone();
+            let before = config.proxy.inbounds.len();
+            config.proxy.inbounds.retain(|entry| entry.id != id);
+            if config.proxy.inbounds.len() == before {
+                return Err(EngineError::NotFound.into());
+            }
+            config.validate().map_err(|_| ApplicationError::Invalid)?;
+            let revision = service
+                .create_revision(ConfigInput {
+                    toml: toml::to_string(&config).map_err(|_| ApplicationError::Invalid)?,
+                    expected_revision: current.revision,
+                    expected_draft_version: None,
+                    note: format!("Remove inbound {id}"),
+                    use_draft_credentials: false,
+                })
+                .await?;
+            service
+                .activate(ConfigActivate {
+                    revision: revision.id,
+                    expected_revision: current.revision,
+                    defer_until_restart: false,
+                })
+                .await
+        })
+        .await
+    }
     async fn prune(&self) -> Result<(), ApplicationError> {
         let current = self.current();
         let mut pinned = vec![current.revision, current.engine.generation()];

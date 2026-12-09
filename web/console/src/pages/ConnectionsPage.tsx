@@ -399,6 +399,43 @@ export default function ConnectionsPage() {
             </button>
           </div>
         </div>
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="快捷协议筛选"
+        >
+          {(
+            [
+              ["", "全部入口协议"],
+              ["mixed", "混合入口"],
+              ["http", "HTTP"],
+              ["socks5", "SOCKS5"],
+            ] as [string, string][]
+          ).map(([proto, label]) => {
+            const active = (params.get("protocol") ?? "") === proto;
+            return (
+              <button
+                key={proto || "all"}
+                type="button"
+                aria-pressed={active}
+                className={
+                  active
+                    ? "btn-primary min-h-7 px-2.5 py-1 text-xs"
+                    : "btn min-h-7 px-2.5 py-1 text-xs"
+                }
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  next.delete("offset");
+                  if (proto) next.set("protocol", proto);
+                  else next.delete("protocol");
+                  navigate(next);
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <form
           key={`${apiQuery}:${value?.inbounds.join(",") ?? ""}:${value?.groups.join(",") ?? ""}:${value?.providers.join(",") ?? ""}`}
           onSubmit={filters}
