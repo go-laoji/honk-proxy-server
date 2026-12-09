@@ -2,11 +2,11 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use hps_application::{ApplicationError, Supervisor};
-use hps_config::DaemonConfig;
-use hps_domain::{ApiError, Capabilities, ServiceStatus, VersionInfo};
+use hps_config::{DaemonConfig, InboundConfig};
+use hps_domain::{ApiError, Capabilities, ConfigActivationResult, ServiceStatus, VersionInfo};
 use hps_domain::{InboundStatus, ProxyStatus};
 use hps_engine::runtime::{Engine, EngineError};
 use hps_storage::StorageError;
@@ -156,7 +156,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/version", get(version))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/linux/preflight", get(linux_preflight))
-        .route("/api/v1/inbounds", get(inbounds))
+        .route("/api/v1/inbounds", get(inbounds).post(save_inbound))
+        .route("/api/v1/inbounds/{id}", delete(delete_inbound))
+        .route("/api/v1/inbounds/{id}/delete", post(delete_inbound))
         .route("/api/v1/inbounds/{id}/start", post(start_inbound))
         .route("/api/v1/inbounds/{id}/stop", post(stop_inbound))
         .route("/api/v1/config", get(config));
@@ -277,6 +279,34 @@ fn engine_error(error: EngineError) -> (StatusCode, Json<ApiError>) {
             retryable: false,
         }),
     )
+}
+async fn save_inbound(
+    State(state): State<Arc<AppState>>,
+    Json(inbound): Json<InboundConfig>,
+) -> ApiResult<ConfigActivationResult> {
+    let application = state
+        .application
+        .as_ref()
+        .ok_or_else(|| engine_error(EngineError::ShuttingDown))?;
+    application
+        .save_inbound(inbound)
+        .await
+        .map(Json)
+        .map_err(application_error)
+}
+async fn delete_inbound(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<ConfigActivationResult> {
+    let application = state
+        .application
+        .as_ref()
+        .ok_or_else(|| engine_error(EngineError::ShuttingDown))?;
+    application
+        .delete_inbound(&id)
+        .await
+        .map(Json)
+        .map_err(application_error)
 }
 async fn start_inbound(
     State(state): State<Arc<AppState>>,

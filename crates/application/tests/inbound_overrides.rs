@@ -109,3 +109,48 @@ async fn manual_inbound_overrides_survive_hot_rules_until_enabled_changes_or_dae
     assert_eq!(running.runtime_override, None);
     reopened.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn save_update_and_delete_inbound_persists_revisions_and_preserves_redacted_credentials() {
+    let mut config = DaemonConfig::default();
+    config.health.enabled = false;
+    let service = Supervisor::boot(
+        Store::open(None, config).unwrap(),
+        StartupOverrides::default(),
+    )
+    .await
+    .unwrap();
+    service.confirm_startup().await.unwrap();
+
+    // 1. Create a mixed inbound with credentials
+    let mut mixed = support::inbound("unified", hps_config::InboundProtocol::Mixed, None);
+    mixed.credentials = Some(hps_config::InboundCredentials {
+        username: "gw-user".into(),
+        password: "gw-password".into(),
+    });
+    service.save_inbound(mixed.clone()).await.unwrap();
+    let inbounds = service.current().engine.status().inbounds;
+    assert_eq!(inbounds.len(), 1);
+    assert_eq!(inbounds[0].id, "unified");
+    assert_eq!(inbounds[0].protocol, "mixed");
+    assert!(inbounds[0].running);
+    assert!(inbounds[0].auth_enabled);
+
+    // 2. Update max_connections while passing [REDACTED] credentials
+    let mut updated = mixed;
+    updated.max_connections = 128;
+    updated.credentials = Some(hps_config::InboundCredentials {
+        username: "[REDACTED]".into(),
+        password: "[REDACTED]".into(),
+    });
+    service.save_inbound(updated).await.unwrap();
+    let inbounds = service.current().engine.status().inbounds;
+    assert_eq!(inbounds[0].max_connections, 128);
+    assert!(inbounds[0].auth_enabled);
+
+    // 3. Delete the inbound
+    service.delete_inbound("unified").await.unwrap();
+    assert!(service.current().engine.status().inbounds.is_empty());
+
+    service.shutdown().await.unwrap();
+}
