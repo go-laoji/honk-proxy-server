@@ -73,7 +73,7 @@ const icons: Record<
   config: Code2,
   settings: Settings2,
 };
-const groups = ["工作台", "运行观测", "代理与路由", "系统管理"].map(
+const groups = ["核心总览", "出口与路由", "实时监控", "系统与连接"].map(
   (title) => ({
     title,
     pages: manifest.filter((page) => page.group === title),
@@ -229,6 +229,25 @@ export default function App() {
             <span className="truncate font-medium">{current.title}</span>
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {service.data && (
+              <a
+                href={
+                  service.data.status.proxy_ready
+                    ? "./overview.html"
+                    : "./inbounds.html"
+                }
+                className="hidden sm:inline-flex"
+                title={
+                  service.data.status.proxy_ready
+                    ? "代理入口与可用出口已就绪"
+                    : "代理入口或出口尚未就绪，点击查看"
+                }
+              >
+                <Badge active={service.data.status.proxy_ready}>
+                  {service.data.status.proxy_ready ? "代理就绪" : "代理未就绪"}
+                </Badge>
+              </a>
+            )}
             <span role="status">
               <Badge active={Boolean(service.data)}>
                 {service.data

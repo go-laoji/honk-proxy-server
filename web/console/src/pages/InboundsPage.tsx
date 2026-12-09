@@ -1,6 +1,20 @@
 import { useState } from "react";
-import { Activity, Cable, CircleHelp, Gauge, Play, Square } from "lucide-react";
+import {
+  Activity,
+  ArrowRight,
+  Cable,
+  CircleHelp,
+  Gauge,
+  Play,
+  ShieldAlert,
+  Square,
+} from "lucide-react";
 import { Badge, Details, Stat } from "../components/ui";
+import {
+  CopyButton,
+  inboundProxyUrls,
+  isLoopbackListen,
+} from "../components/CopyButton";
 import { postJson } from "../platform";
 import type { ServiceData } from "../use-service";
 import type { InboundStatus } from "../types";
@@ -183,18 +197,34 @@ export default function InboundsPage({
               ]}
             />
             {entry.listen && (
-              <div className="border-t border-console-border p-5">
-                <p className="muted mb-2 text-xs">curl 接入示例</p>
-                <pre className="code-block">
-                  <code>
-                    {entry.protocol === "mixed"
-                      ? [
-                          `curl --proxy http://${entry.auth_enabled ? "<user>:<pass>@" : ""}${entry.listen} https://example.com/`,
-                          `curl --proxy socks5h://${entry.auth_enabled ? "<user>:<pass>@" : ""}${entry.listen} https://example.com/`,
-                        ].join("\n")
-                      : `curl --proxy ${entry.protocol === "socks5" ? "socks5h" : entry.protocol}://${entry.auth_enabled ? "<user>:<pass>@" : ""}${entry.listen} https://example.com/`}
-                  </code>
-                </pre>
+              <div className="space-y-3 border-t border-console-border p-5">
+                {!isLoopbackListen(entry.listen) && !entry.auth_enabled && (
+                  <div className="flex items-start gap-2 rounded-lg border border-console-warning-border bg-console-warning-soft px-3 py-2 text-xs text-console-warning">
+                    <ShieldAlert
+                      size={15}
+                      className="mt-0.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      该入口监听在非回环地址且未开启认证，建议仅在受信任网络使用或添加{" "}
+                      <code>[proxy.inbounds.credentials]</code>。
+                    </span>
+                  </div>
+                )}
+                {inboundProxyUrls(entry).map((item) => (
+                  <div key={item.url} className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="muted text-xs">{item.label}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <CopyButton text={item.url} label="复制地址" />
+                        <CopyButton text={item.curl} label="复制 curl" />
+                      </div>
+                    </div>
+                    <pre className="code-block">
+                      <code>{item.curl}</code>
+                    </pre>
+                  </div>
+                ))}
               </div>
             )}
           </section>
@@ -202,15 +232,28 @@ export default function InboundsPage({
       </div>
       {!proxy.inbounds.length && (
         <section className="panel panel-body mt-3">
-          <h2 className="font-semibold">尚未配置代理入口</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold">尚未配置代理入口</h2>
+            <a href="./config.html" className="btn-primary">
+              打开配置管理 <ArrowRight size={14} aria-hidden="true" />
+            </a>
+          </div>
           <p className="muted mt-3 text-sm leading-7">
-            在启动 TOML
-            添加下面的入口配置，并配置实际供应商上游。只有入口运行且存在可准入上游时，代理才报告就绪。
+            可在配置管理或启动 TOML 中添加下面的混合入口配置（一个端口同时兼容
+            HTTP 与 SOCKS5），并按需启用用户名密码认证。
           </p>
-          <pre className="code-block mt-4">
+          <div className="mt-3 flex justify-end">
+            <CopyButton
+              text={
+                '[[proxy.inbounds]]\nid = "unified-mixed"\nprotocol = "mixed"\nlisten = "127.0.0.1:17904"\nenabled = true\n# [proxy.inbounds.credentials]\n# username = "proxy-user"\n# password = "replace-with-strong-password"'
+              }
+              label="复制配置模板"
+            />
+          </div>
+          <pre className="code-block mt-2">
             <code>
               {
-                '[[proxy.inbounds]]\nid = "browser-http"\nprotocol = "http"\nlisten = "127.0.0.1:17901"\nenabled = true'
+                '[[proxy.inbounds]]\nid = "unified-mixed"\nprotocol = "mixed"\nlisten = "127.0.0.1:17904"\nenabled = true\n# [proxy.inbounds.credentials]\n# username = "proxy-user"\n# password = "replace-with-strong-password"'
               }
             </code>
           </pre>
