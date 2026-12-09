@@ -6,15 +6,12 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(crate) async fn serve(mut io: BoxIo, session: Session) -> Result<(), ProxyError> {
-    let (request, worker) = match tokio::time::timeout(
-        session.handshake_timeout(),
-        handshake(&mut io, session.worker_affinity()),
-    )
-    .await
-    {
-        Ok(result) => result?,
-        Err(_) => return Err(ProxyError::Timeout),
-    };
+    let (request, worker) =
+        match tokio::time::timeout(session.handshake_timeout(), handshake(&mut io, &session)).await
+        {
+            Ok(result) => result?,
+            Err(_) => return Err(ProxyError::Timeout),
+        };
     let target = match request {
         Request::Connect(target) => target,
         Request::Udp { address, port } => {
@@ -78,15 +75,21 @@ enum Request {
 }
 async fn handshake(
     io: &mut BoxIo,
-    worker_affinity: bool,
+    session: &Session,
 ) -> Result<(Request, Option<[u8; 32]>), ProxyError> {
+    let requires_auth = session.requires_auth();
+    let worker_affinity = session.worker_affinity();
     if io.read_u8().await? != 5 {
         return Err(ProxyError::InvalidTarget);
     }
     let count = io.read_u8().await?;
     let mut methods = vec![0; count as usize];
     io.read_exact(&mut methods).await?;
-    let method = if worker_affinity { 2 } else { 0 };
+    let method = if requires_auth || worker_affinity {
+        2
+    } else {
+        0
+    };
     if !methods.contains(&method) {
         io.write_all(&[5, 255]).await?;
         io.flush().await?;
@@ -94,7 +97,10 @@ async fn handshake(
     }
     io.write_all(&[5, method]).await?;
     io.flush().await?;
-    let worker = if worker_affinity {
+    let worker = if requires_auth {
+        authenticate_socks5(io, session).await?;
+        None
+    } else if worker_affinity {
         Some(worker_label(io).await?)
     } else {
         None
@@ -148,6 +154,41 @@ async fn handshake(
             Err(error)
         }
     }
+}
+
+async fn authenticate_socks5(io: &mut BoxIo, session: &Session) -> Result<(), ProxyError> {
+    let version = io.read_u8().await?;
+    let user_len = io.read_u8().await? as usize;
+    if version != 1 || user_len == 0 {
+        io.write_all(&[1, 1]).await?;
+        io.flush().await?;
+        return Err(ProxyError::Protocol);
+    }
+    let mut user_buf = [0u8; 255];
+    io.read_exact(&mut user_buf[..user_len]).await?;
+    let pass_len = io.read_u8().await? as usize;
+    if pass_len == 0 {
+        io.write_all(&[1, 1]).await?;
+        io.flush().await?;
+        return Err(ProxyError::Protocol);
+    }
+    let mut pass_buf = [0u8; 255];
+    io.read_exact(&mut pass_buf[..pass_len]).await?;
+    let valid = match (
+        std::str::from_utf8(&user_buf[..user_len]),
+        std::str::from_utf8(&pass_buf[..pass_len]),
+    ) {
+        (Ok(username), Ok(password)) => session.verify_credentials(username, password),
+        _ => false,
+    };
+    if !valid {
+        io.write_all(&[1, 1]).await?;
+        io.flush().await?;
+        return Err(ProxyError::Protocol);
+    }
+    io.write_all(&[1, 0]).await?;
+    io.flush().await?;
+    Ok(())
 }
 
 // The RFC 1929 frame carries an opaque worker label. No password is verified.

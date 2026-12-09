@@ -29,6 +29,19 @@ enabled = true
 max_connections = 256
 bytes_per_second = 0
 
+# Single mixed port automatically serving both HTTP/CONNECT and SOCKS5 on one address.
+# Optional credentials protect any inbound (HTTP Basic / SOCKS5 RFC 1929).
+# [[proxy.inbounds]]
+# id = "unified-mixed"
+# protocol = "mixed"
+# listen = "127.0.0.1:17904"
+# enabled = true
+# max_connections = 256
+# bytes_per_second = 0
+# [proxy.inbounds.credentials]
+# username = "proxy-user"
+# password = "replace-with-strong-password"
+
 # Replace with a real supplier endpoint and enable it. Disabled by default so
 # copying this example does not claim there is a working proxy available.
 [[proxy.upstreams]]

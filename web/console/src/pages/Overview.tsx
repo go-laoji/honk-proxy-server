@@ -123,6 +123,10 @@ export default function Overview({ data }: { data: ServiceData }) {
               ["HTTPS 代理", capabilities.https_proxy.available],
               ["SOCKS5 TCP", capabilities.socks5_proxy.available],
               [
+                "混合入口 (HTTP + SOCKS5)",
+                capabilities.mixed_proxy?.available ?? false,
+              ],
+              [
                 "SOCKS5 UDP ASSOCIATE",
                 capabilities.socks5_udp?.available ?? false,
               ],

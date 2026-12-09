@@ -142,7 +142,7 @@ async fn dns_udp_tcp_hot_policy_cas_bind_failure_and_shutdown_are_real() {
 
 #[tokio::test]
 async fn dns_static_egress_cannot_reenter_its_own_proxy_inlet() {
-    use hps_config::{InboundConfig, ProxyProtocol, UpstreamConfig};
+    use hps_config::{InboundConfig, InboundProtocol, ProxyProtocol, UpstreamConfig};
     let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let inlet = reservation.local_addr().unwrap();
     drop(reservation);
@@ -151,10 +151,11 @@ async fn dns_static_egress_cannot_reenter_its_own_proxy_inlet() {
     config.proxy.inbounds = vec![InboundConfig {
         worker_affinity: false,
         id: "local".into(),
-        protocol: ProxyProtocol::Http,
+        protocol: InboundProtocol::Http,
         listen: inlet,
         enabled: true,
         tls: None,
+        credentials: None,
         max_connections: 8,
         bytes_per_second: 0,
     }];

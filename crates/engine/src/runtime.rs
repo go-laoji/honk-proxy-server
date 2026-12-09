@@ -4,7 +4,7 @@ use crate::{
     dial::Dialer,
     traffic::{ActiveIo, Activity, Budget, Pacer},
 };
-use hps_config::{InboundConfig, ProxyConfig, ProxyProtocol};
+use hps_config::{InboundConfig, InboundProtocol, ProxyConfig, ProxyProtocol};
 use hps_domain::{CertificateStatus, InboundStatus, ProxyStatus, ResourceLimits};
 use sha2::{Digest, Sha256};
 use std::{
@@ -107,6 +107,16 @@ impl Session {
     pub fn worker_affinity(&self) -> bool {
         self.entry.config.worker_affinity
     }
+    pub fn requires_auth(&self) -> bool {
+        self.entry.config.credentials.is_some()
+    }
+    pub fn verify_credentials(&self, username: &str, password: &str) -> bool {
+        let Some(expected) = self.entry.config.credentials.as_ref() else {
+            return true;
+        };
+        constant_time_eq(username.as_bytes(), expected.username.as_bytes())
+            & constant_time_eq(password.as_bytes(), expected.password.as_bytes())
+    }
     pub fn udp_target_permits(&self) -> Option<(Permit, Permit)> {
         Some((
             self.global_capacity.acquire(self.limits.max_connections)?,
@@ -176,10 +186,9 @@ impl Engine {
         config.validate().map_err(|_| EngineError::Configuration)?;
         let dialer_capabilities = crate::routing::RoutingCapabilities {
             udp: capabilities.udp
-                || config
-                    .inbounds
-                    .iter()
-                    .any(|i| i.protocol == ProxyProtocol::Socks5),
+                || config.inbounds.iter().any(|i| {
+                    matches!(i.protocol, InboundProtocol::Socks5 | InboundProtocol::Mixed)
+                }),
             ..capabilities
         };
         let mut dialer =
@@ -514,6 +523,19 @@ impl Engine {
                 let acceptor=run.tls.clone(); let protocol=run.config.protocol; let child=session.clone();
                 session.spawn_io(async move {
                     let _=tcp.set_nodelay(true);
+                    let effective_protocol = if protocol == InboundProtocol::Mixed {
+                        let mut first = [0u8; 1];
+                        match tokio::time::timeout(child.handshake_timeout(), tcp.peek(&mut first)).await {
+                            Ok(Ok(1)) if first[0] == 0x05 => InboundProtocol::Socks5,
+                            Ok(Ok(1)) => InboundProtocol::Http,
+                            _ => {
+                                child.failed();
+                                return;
+                            }
+                        }
+                    } else {
+                        protocol
+                    };
                     let tcp=ActiveIo::new(tcp,child.activity.clone());
                     let io:BoxIo=if let Some(acceptor)=acceptor {
                         match tokio::time::timeout(child.handshake_timeout(),acceptor.accept(tcp)).await {
@@ -521,9 +543,10 @@ impl Engine {
                         }
                     } else { Box::new(tcp) };
                     let io:BoxIo=Box::new(ActiveIo::new(io,child.activity.clone()));
-                    let result=match protocol {
-                        ProxyProtocol::Http|ProxyProtocol::Https=>crate::http_proxy::serve(io,child.clone()).await,
-                        ProxyProtocol::Socks5=>crate::socks::serve(io,child.clone()).await,
+                    let result=match effective_protocol {
+                        InboundProtocol::Http|InboundProtocol::Https=>crate::http_proxy::serve(io,child.clone()).await,
+                        InboundProtocol::Socks5=>crate::socks::serve(io,child.clone()).await,
+                        InboundProtocol::Mixed=>unreachable!("mixed protocol resolved above"),
                     };
                     if result.is_err() { child.failed(); }
                 });
@@ -573,10 +596,9 @@ impl Engine {
         !self.cancel.is_cancelled()
             && self.entries.values().any(|entry| {
                 entry.running.load(Ordering::Acquire)
-                    && self.dialer.can_forward(
-                        &entry.config.id,
-                        &format!("{:?}", entry.config.protocol).to_lowercase(),
-                    )
+                    && self
+                        .dialer
+                        .can_forward(&entry.config.id, entry.config.protocol.as_str())
                     && entry
                         .status()
                         .certificate
@@ -614,9 +636,10 @@ impl Entry {
         }
         InboundStatus {
             id: self.config.id.clone(),
-            protocol: format!("{:?}", self.config.protocol).to_lowercase(),
+            protocol: self.config.protocol.as_str().into(),
             configured_listen: self.config.listen.to_string(),
             configured_enabled: self.config.enabled,
+            auth_enabled: self.config.credentials.is_some(),
             runtime_override: *self.runtime_override.lock().unwrap(),
             listen: self
                 .address
@@ -636,6 +659,17 @@ impl Entry {
             last_error: self.last_error.lock().unwrap().clone(),
         }
     }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let max = a.len().max(b.len());
+    for i in 0..max {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= (x ^ y) as usize;
+    }
+    diff == 0
 }
 
 #[cfg(test)]

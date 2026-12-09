@@ -521,9 +521,11 @@ export default function ConnectionsPage() {
                 defaultValue={params.get("protocol") ?? ""}
               >
                 <option value="">全部入口协议</option>
-                {["http", "https", "socks5", "transparent"].map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
+                {["http", "https", "socks5", "mixed", "transparent"].map(
+                  (p) => (
+                    <option key={p}>{p}</option>
+                  ),
+                )}
               </select>
             </label>
             <label className="form-field">

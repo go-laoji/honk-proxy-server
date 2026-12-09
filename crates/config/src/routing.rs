@@ -160,7 +160,7 @@ impl RoutingConfig {
                 || counts.iter().any(|&n| n > 256)
                 || total > 100000
                 || c.transports.len() > 2
-                || c.inbound_protocols.len() > 4
+                || c.inbound_protocols.len() > 5
                 || c.domains
                     .iter()
                     .chain(&c.domain_suffixes)
@@ -173,9 +173,12 @@ impl RoutingConfig {
                     .iter()
                     .any(|p| p.start == 0 || p.end < p.start)
                 || c.inbounds.iter().any(|id| !inbounds.contains(id.as_str()))
-                || c.inbound_protocols
-                    .iter()
-                    .any(|p| !matches!(p.as_str(), "http" | "https" | "socks5" | "transparent"))
+                || c.inbound_protocols.iter().any(|p| {
+                    !matches!(
+                        p.as_str(),
+                        "http" | "https" | "socks5" | "mixed" | "transparent"
+                    )
+                })
                 || c.process.as_ref().is_some_and(|p| {
                     (p.pid.is_none() && p.command.is_none() && p.cgroup_id.is_none())
                         || p.pid == Some(0)

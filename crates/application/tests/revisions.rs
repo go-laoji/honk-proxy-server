@@ -158,7 +158,7 @@ async fn occupied_candidate_and_changed_tls_files_leave_both_head_and_running_ge
     );
     let certificate = support::certificate();
     candidate = config.clone();
-    candidate.proxy.inbounds[0].protocol = ProxyProtocol::Https;
+    candidate.proxy.inbounds[0].protocol = hps_config::InboundProtocol::Https;
     candidate.proxy.inbounds[0].tls = Some(certificate.config.clone());
     let revision = supervisor
         .create_revision(input(&candidate, 1))

@@ -5,6 +5,7 @@ use crate::{
     target::Target,
     traffic::{ActiveIo, Budget, relay},
 };
+use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -72,7 +73,51 @@ fn gateway(error_kind: ProxyError) -> Response<Body> {
     }
 }
 
+fn proxy_auth_required() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        .header(header::PROXY_AUTHENTICATE, "Basic realm=\"Honk Proxy\"")
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(
+            Full::new(Bytes::from_static(b"Proxy authentication required\n"))
+                .map_err(|e: Infallible| match e {})
+                .boxed_unsync(),
+        )
+        .unwrap()
+}
+
+fn authenticate_http(headers: &HeaderMap, session: &Session) -> bool {
+    let Some(value) = headers
+        .get(header::PROXY_AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let Some((scheme, encoded)) = value.trim().split_once(|c: char| c.is_ascii_whitespace()) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return false;
+    }
+    let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded.trim()) else {
+        return false;
+    };
+    let Ok(pair) = std::str::from_utf8(&decoded) else {
+        return false;
+    };
+    let Some((username, password)) = pair.split_once(':') else {
+        return false;
+    };
+    session.verify_credentials(username, password)
+}
+
 async fn handle(mut request: Request<Incoming>, session: Session) -> Response<Body> {
+    if session.requires_auth() {
+        if !authenticate_http(request.headers(), &session) {
+            return proxy_auth_required();
+        }
+        request.headers_mut().remove(header::PROXY_AUTHORIZATION);
+    }
     if request.method() == Method::CONNECT {
         let target = match Target::from_authority(&request.uri().to_string()) {
             Ok(target) => target,

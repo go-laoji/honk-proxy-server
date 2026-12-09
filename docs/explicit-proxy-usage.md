@@ -14,7 +14,7 @@
 ./target/debug/hps inbound start browser-http
 ```
 
-默认示例只监听本机。需远程接入时在 TOML 明确填写可达的监听地址。管理 API、Web、代理入口均不要求本项目账号、密码或来源权限；上游认证由服务端完成。
+默认示例只监听本机。需远程接入时在 TOML 明确填写可达的监听地址。管理 API 与 Web 控制台不要求账号、密码或来源权限；代理入口默认无认证，可按入口配置可选的 `[proxy.inbounds.credentials]`（HTTP Basic 与 SOCKS5 RFC 1929 用户名密码认证，不能与 `worker_affinity` 同用）；上游认证由服务端完成。
 
 TOML 初始化新数据目录，之后使用 [配置版本工作流](configuration-usage.md) 修改数据库中的配置。相同监听支持热激活，已有连接使用原代际排空；管理监听、管理 TLS 和日志变化显示等待重启。启动 TOML 的 TLS 相对路径基于文件目录，API 导入相对路径基于数据目录。入口启停立即生效，停止会关闭该入口全部代际的现有连接；运行启停不写回配置。在 `enabled` 值没有变化时，规则等配置热更新保留手动启停覆盖及可复用的监听端口；显式改变 `enabled` 会清除该覆盖。Daemon 重启后按已持久化的 `enabled` 恢复，API 的 `runtime_override` 分别报告本进程手动覆盖与持久配置。
 
@@ -26,6 +26,13 @@ HTTP 入口可同时访问 HTTP 和 HTTPS 目标，后者经 CONNECT 保留客�
 curl --proxy http://127.0.0.1:17901 http://example.com/
 curl --proxy http://127.0.0.1:17901 https://example.com/
 curl --proxy socks5h://127.0.0.1:17903 https://example.com/
+```
+
+也可配置 `protocol = "mixed"` 的混合入口，在同一端口自动识别 HTTP/CONNECT 与 SOCKS5（含 UDP ASSOCIATE），客户端只需连接同一个地址即可。若入口启用了 `[proxy.inbounds.credentials]`，HTTP/HTTPS 入口校验 `Proxy-Authorization: Basic`（未通过返回 `407 Proxy Authentication Required`），SOCKS5 入口校验 RFC 1929 用户名密码：
+
+```sh
+curl --proxy http://proxy-user:secret@127.0.0.1:17904 https://example.com/
+curl --proxy socks5h://proxy-user:secret@127.0.0.1:17904 https://example.com/
 ```
 
 浏览器/系统中填写 HTTP 代理地址与端口，并将 HTTPS 目标设为使用同一代理。Chromium 的策略或 `--proxy-server=http://127.0.0.1:17901` 可选择该入口。系统界面的“HTTPS 代理”有时指 HTTPS 目标使用的 HTTP 代理，不自动代表与代理之间使用 TLS。[Chromium 代理文档](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md)

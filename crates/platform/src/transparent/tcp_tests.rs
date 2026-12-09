@@ -107,10 +107,11 @@ async fn real_transparent_tcp_shared_engine() {
         upstream_config.inbounds.push(InboundConfig {
             worker_affinity: false,
             id: id.into(),
-            protocol,
+            protocol: protocol.into(),
             listen: "127.0.0.1:0".parse().unwrap(),
             enabled: true,
             tls: (protocol == ProxyProtocol::Https).then_some(tls.clone()),
+            credentials: None,
             max_connections: 16,
             bytes_per_second: 0,
         });
