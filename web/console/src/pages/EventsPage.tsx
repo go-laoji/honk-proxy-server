@@ -163,6 +163,44 @@ export default function EventsPage() {
           toggle={() => setAutomatic((v) => !v)}
           reconnect={feed.reconnect}
         />
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="快捷级别筛选"
+        >
+          {(
+            [
+              ["", "全部事件"],
+              ["error", "仅错误"],
+              ["warn", "仅警告"],
+              ["info", "仅信息"],
+            ] as [string, string][]
+          ).map(([lvl, label]) => {
+            const active = (params.get("level") ?? "") === lvl;
+            return (
+              <button
+                key={lvl || "all"}
+                type="button"
+                aria-pressed={active}
+                className={
+                  active
+                    ? "btn-primary min-h-7 px-2.5 py-1 text-xs"
+                    : "btn min-h-7 px-2.5 py-1 text-xs"
+                }
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  next.delete("cursor");
+                  if (lvl) next.set("level", lvl);
+                  else next.delete("level");
+                  navigate(next);
+                  feed.reconnect();
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <form
           key={search}
           aria-label="事件筛选"

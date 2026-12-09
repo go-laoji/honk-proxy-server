@@ -481,6 +481,9 @@ export default function NodesPage() {
                 <Upload size={15} />
                 批量导入
               </button>
+              <a href="./providers.html" className="btn">
+                供应商 / 订阅
+              </a>
             </div>
           </div>
           {value?.ip2region && (
@@ -528,6 +531,46 @@ export default function NodesPage() {
                 </div>
               ))}
             </dl>
+          )}
+          {value && (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="快捷状态筛选"
+            >
+              {(
+                [
+                  ["", `全部 (${value.summary.published})`],
+                  ["eligible", `可用 (${value.summary.eligible})`],
+                  ["unhealthy", "检测失败"],
+                  ["disabled", `已禁用 (${value.summary.restricted})`],
+                  ["near_expiry", `近到期 (${value.summary.near_expiry})`],
+                ] as [string, string][]
+              ).map(([stateVal, label]) => {
+                const active = (params.get("state") ?? "") === stateVal;
+                return (
+                  <button
+                    key={stateVal || "all"}
+                    type="button"
+                    aria-pressed={active}
+                    className={
+                      active
+                        ? "btn-primary min-h-7 px-2.5 py-1 text-xs"
+                        : "btn min-h-7 px-2.5 py-1 text-xs"
+                    }
+                    onClick={() => {
+                      const next = new URLSearchParams(query);
+                      next.delete("offset");
+                      if (stateVal) next.set("state", stateVal);
+                      else next.delete("state");
+                      navigate(next);
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           )}
           <form
             key={query}

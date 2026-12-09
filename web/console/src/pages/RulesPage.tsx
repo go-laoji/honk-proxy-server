@@ -414,6 +414,50 @@ export default function RulesPage({
     });
     if (mounted.current) setSimulation(value);
   }
+  const [quickUrl, setQuickUrl] = useState("");
+  const [quickResult, setQuickResult] = useState<Simulation | null>(null);
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickError, setQuickError] = useState("");
+  async function runQuickTest(event: React.FormEvent) {
+    event.preventDefault();
+    if (!data) return;
+    const raw = quickUrl.trim();
+    if (!raw) return;
+    setQuickError("");
+    let host = raw;
+    let port = 443;
+    try {
+      const parsed = new URL(raw.includes("://") ? raw : `https://${raw}`);
+      host = parsed.hostname.replace(/^\[|\]$/g, "");
+      port = parsed.port
+        ? Number(parsed.port)
+        : parsed.protocol === "http:"
+          ? 80
+          : 443;
+    } catch {
+      setQuickError("请输入有效的网址、域名或 IP（如 https://example.com）");
+      return;
+    }
+    setQuickBusy(true);
+    try {
+      const value = await postJson<Simulation>("api/v1/rules/simulate", {
+        revision: data.viewed_revision,
+        context: {
+          destination_host: host,
+          destination_port: port,
+          transport: "tcp",
+          observed_domains: [],
+        },
+      });
+      if (mounted.current) setQuickResult(value);
+    } catch (cause) {
+      if (mounted.current) {
+        setQuickError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      if (mounted.current) setQuickBusy(false);
+    }
+  }
   const needsRebase = Boolean(
     data &&
     data.viewed_revision !== data.running_revision &&
@@ -448,6 +492,59 @@ export default function RulesPage({
         >
           {info}
         </p>
+      )}
+      {data && (
+        <section
+          className="panel panel-body space-y-2.5"
+          aria-label="快捷网址测试"
+        >
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(event) => void runQuickTest(event)}
+          >
+            <input
+              type="text"
+              className="field min-w-[14rem] flex-1"
+              aria-label="快速测试目标网址"
+              placeholder="输入网址或域名快速测试命中规则，例如 https://example.com"
+              value={quickUrl}
+              onChange={(e) => setQuickUrl(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn-primary shrink-0"
+              disabled={quickBusy || !quickUrl.trim()}
+            >
+              <Search size={14} aria-hidden="true" />
+              {quickBusy ? "测试中…" : "测试命中"}
+            </button>
+          </form>
+          {quickError && (
+            <p className="text-xs text-console-danger">{quickError}</p>
+          )}
+          {quickResult && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-console-border bg-console-soft px-3 py-2 text-xs">
+              <Badge active={quickResult.decision.action.kind !== "reject"}>
+                {actionName(quickResult.decision.action)}
+              </Badge>
+              <span>
+                {quickResult.decision.rule_id
+                  ? `命中规则 ${quickResult.decision.rule_id}`
+                  : "未命中自定义规则，走默认动作"}
+              </span>
+              {quickResult.selection?.selected && (
+                <span className="muted">
+                  · 选中出口 <code>{quickResult.selection.selected}</code>
+                </span>
+              )}
+              {!quickResult.action_supported && (
+                <span className="text-console-warning">
+                  · 当前无可用出口或动作受限
+                </span>
+              )}
+            </div>
+          )}
+        </section>
       )}
       <section className="panel panel-body space-y-2.5">
         <div className="flex flex-wrap items-start justify-between gap-4">
