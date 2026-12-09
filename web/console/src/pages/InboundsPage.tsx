@@ -108,7 +108,11 @@ export default function InboundsPage({
               <div>
                 <h2 className="font-semibold">{entry.id}</h2>
                 <p className="muted mt-1 text-xs">
-                  {entry.protocol.toUpperCase()} · 无需代理账号
+                  {entry.protocol === "mixed"
+                    ? "MIXED (HTTP + SOCKS5)"
+                    : entry.protocol.toUpperCase()}{" "}
+                  ·{" "}
+                  {entry.auth_enabled ? "已启用用户名密码认证" : "无需代理账号"}
                 </p>
               </div>
               <div className="flex items-center gap-3">
@@ -135,6 +139,10 @@ export default function InboundsPage({
                 ["配置监听", <code>{entry.configured_listen}</code>],
                 ["实际监听", <code>{entry.listen ?? "未监听"}</code>],
                 ["启动时启用", entry.configured_enabled ? "是" : "否"],
+                [
+                  "客户端认证",
+                  entry.auth_enabled ? "已启用（用户名 / 密码）" : "未启用",
+                ],
                 [
                   "手动运行覆盖",
                   entry.runtime_override == null
@@ -178,7 +186,14 @@ export default function InboundsPage({
               <div className="border-t border-console-border p-5">
                 <p className="muted mb-2 text-xs">curl 接入示例</p>
                 <pre className="code-block">
-                  <code>{`curl --proxy ${entry.protocol === "socks5" ? "socks5h" : entry.protocol}://${entry.listen} https://example.com/`}</code>
+                  <code>
+                    {entry.protocol === "mixed"
+                      ? [
+                          `curl --proxy http://${entry.auth_enabled ? "<user>:<pass>@" : ""}${entry.listen} https://example.com/`,
+                          `curl --proxy socks5h://${entry.auth_enabled ? "<user>:<pass>@" : ""}${entry.listen} https://example.com/`,
+                        ].join("\n")
+                      : `curl --proxy ${entry.protocol === "socks5" ? "socks5h" : entry.protocol}://${entry.auth_enabled ? "<user>:<pass>@" : ""}${entry.listen} https://example.com/`}
+                  </code>
                 </pre>
               </div>
             )}
@@ -234,6 +249,12 @@ export default function InboundsPage({
           <h2 className="font-semibold">浏览器与系统接入</h2>
           <div className="muted mt-4 space-y-4 text-sm leading-7">
             <p>
+              <strong>混合入口（Mixed）：</strong>
+              同一端口自动识别 HTTP/CONNECT 与 SOCKS5（含 UDP
+              ASSOCIATE），应用只需配置一个固定端口即可同时支持网页 HTTP 与
+              SOCKS5 客户端。
+            </p>
+            <p>
               <strong>HTTP / CONNECT：</strong>
               在浏览器或系统填写代理主机和端口，HTTPS 目标使用同一 HTTP 入口，经
               CONNECT 保留端到端 TLS。
@@ -247,16 +268,17 @@ export default function InboundsPage({
             </p>
             <p>
               <strong>SOCKS5 TCP / UDP：</strong>
-              选择无认证 SOCKS5；支持域名、IPv4、IPv6 CONNECT 与 UDP
-              ASSOCIATE。BIND 和 UDP 分片不支持。UDP
+              支持无认证或可选用户名密码认证（RFC 1929）；支持域名、IPv4、IPv6
+              CONNECT 与 UDP ASSOCIATE。BIND 和 UDP 分片不支持。UDP
               必须由客户端显式建立关联；控制 TCP 关闭即释放。HTTP/HTTPS
               上游不承载 UDP，出口需 SOCKS5 或显式直连规则。浏览器自身的
               DoH、DNS 与绕过配置仍会影响流量。
             </p>
             <p>
               0.0.0.0 / [::] 是监听范围，接入时替换为可达的 Daemon
-              主机地址；127.0.0.1 仅适用于 Daemon
-              本机。所有入口均无需本项目账号，上游供应商凭据由服务端使用。
+              主机地址；127.0.0.1 仅适用于 Daemon 本机。管理控制台与管理 API
+              无需账号；代理入口可按需配置可选的 credentials（HTTP Basic /
+              SOCKS5 RFC 1929），上游供应商凭据由服务端使用。
             </p>
           </div>
         </section>

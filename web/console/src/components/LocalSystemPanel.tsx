@@ -223,10 +223,13 @@ export default function LocalSystemPanel({
                   >
                     <option value="">不设置 HTTP 入口</option>
                     {inbounds
-                      .filter((i) => i.protocol === "http")
+                      .filter(
+                        (i) => i.protocol === "http" || i.protocol === "mixed",
+                      )
                       .map((i) => (
                         <option key={i.id} value={i.listen!.split(":")[1]}>
                           {i.id} · {i.listen}
+                          {i.auth_enabled ? " · 需认证" : ""}
                         </option>
                       ))}
                   </select>
@@ -240,10 +243,14 @@ export default function LocalSystemPanel({
                   >
                     <option value="">不设置 SOCKS5 入口</option>
                     {inbounds
-                      .filter((i) => i.protocol === "socks5")
+                      .filter(
+                        (i) =>
+                          i.protocol === "socks5" || i.protocol === "mixed",
+                      )
                       .map((i) => (
                         <option key={i.id} value={i.listen!.split(":")[1]}>
                           {i.id} · {i.listen}
+                          {i.auth_enabled ? " · 需认证" : ""}
                         </option>
                       ))}
                   </select>

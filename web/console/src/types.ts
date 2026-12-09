@@ -25,6 +25,7 @@ export interface Capabilities {
   http_proxy: FeatureCapability;
   https_proxy: FeatureCapability;
   socks5_proxy: FeatureCapability;
+  mixed_proxy?: FeatureCapability;
   socks5_udp?: FeatureCapability;
   linux_ebpf: {
     platform_supported: boolean;
@@ -115,9 +116,10 @@ export interface ResourceLimits {
 }
 export interface InboundStatus {
   id: string;
-  protocol: "http" | "https" | "socks5";
+  protocol: "http" | "https" | "socks5" | "mixed";
   configured_listen: string;
   configured_enabled: boolean;
+  auth_enabled?: boolean;
   runtime_override?: boolean | null;
   listen: string | null;
   running: boolean;

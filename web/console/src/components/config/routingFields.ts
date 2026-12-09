@@ -151,7 +151,11 @@ export function selectionFields(
   ];
 }
 
-const inboundProtocols = { ...protocols, transparent: "透明接管" };
+const inboundProtocols = {
+  ...protocols,
+  mixed: "混合入口",
+  transparent: "透明接管",
+};
 const action = ({ groups, nodes }: RoutingReferences): Field[] => [
   {
     kind: "select",
